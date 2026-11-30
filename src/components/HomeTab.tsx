@@ -351,7 +351,7 @@ export default function HomeTab({
           </div>
 
           {/* Tag Checklist */}
-          <div className="pt-8 flex flex-wrap items-center justify-center gap-x-8 gap-y-3 text-xs font-bold text-gray-400 select-none">
+          <div className="pt-8 flex flex-wrap items-center justify-center gap-x-8 gap-y-3 text-xs font-bold text-slate-600 select-none">
             <div className="flex items-center gap-2">
               <CheckCircle2 className="w-4.5 h-4.5 text-emerald-500" />
               <span>{t.bulletEscrow}</span>
@@ -427,7 +427,7 @@ export default function HomeTab({
               {t.finPre}
             </span>
             
-            <h3 className="text-3xl md:text-4xl font-black text-slate-850 leading-tight">
+            <h3 className="text-3xl md:text-4xl font-black text-slate-900 leading-tight">
               {t.finTitle}
             </h3>
 
@@ -518,9 +518,9 @@ export default function HomeTab({
 
             {/* Bulbed mechanism guide */}
             <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl flex gap-3 text-xs leading-relaxed text-slate-700 font-bold">
-              <Lightbulb className="w-5 h-5 text-amber-400 shrink-0 mt-0.5 animate-bounce" />
+              <Lightbulb className="w-5 h-5 text-amber-600 shrink-0 mt-0.5 animate-bounce" />
               <p>
-                <span className="font-extrabold text-amber-400">{t.vaultMechanismTitle}: </span>
+                <span className="font-extrabold text-amber-700">{t.vaultMechanismTitle}: </span>
                 {t.vaultMechanismDesc}
               </p>
             </div>
@@ -542,11 +542,11 @@ export default function HomeTab({
             <span className="text-xs md:text-sm font-black text-amber-600 uppercase tracking-widest block">
               {lang === 'ar' ? '🛠️ أدوات السلامة والمساعدة الذكية' : lang === 'he' ? '🛠️ כלי בטיחות ועזר חכמים' : '🛠️ SMART SAFETY & ESTIMATION TOOLS'}
             </span>
-            <h3 className="text-2xl md:text-4xl font-black text-slate-850 leading-tight">
+            <h3 className="text-2xl md:text-4xl font-black text-slate-900 leading-tight">
               {lang === 'ar' ? 'تفاعل، احسب تكلفتك، وتأكد من سلامتك' : lang === 'he' ? 'חשב עלויות, ודא בטיחות בדרכים' : 'Interact, Calculate Costs, & Stay Safe'}
             </h3>
             <p className="text-xs md:text-sm text-slate-500 font-medium">
-              {lang === 'ar' ? 'نقدم لك نظاماً تفاعلياً متكاملاً لمساعدتك في لحظات الطوارئ وتقدير التكاليف الحقيقية ومدة الوصول بذكاء.' : lang === 'he' ? 'אנו מציעים מערכת אינטראקטיבית שתעזור לך להעריך עלויות וזמנים ולהישאר بטוח בזמן אمت.' : 'We provide an integrated interactive assistant to help you estimate service costs, calculate arrival times, and follow safety protocols.'}
+              {lang === 'ar' ? 'نقدم لك نظاماً تفاعلياً متكاملاً لمساعدتك في لحظات الطوارئ وتقدير التكاليف الحقيقية ومدة الوصول بذكاء.' : lang === 'he' ? 'אנו מציעים מערכת אינטראקטיבית שתעזור לך להעריך עלויות וזמנים ולהישאר בטוח בזמן אמת.' : 'We provide an integrated interactive assistant to help you estimate service costs, calculate arrival times, and follow safety protocols.'}
             </p>
           </div>
 
@@ -744,8 +744,30 @@ export default function HomeTab({
               </div>
 
             </div>
-                 {/* Direct Contact Card */}
-            <div className="bg-white border border-slate-200 p-6 rounded-3xl space-y-5 shadow-sm">
+          </div>
+        </div>
+      </section>
+
+      {/* SUPPORT & DIRECT ISSUE REPORTING SECTION */}
+      <section className="py-16 md:py-24 bg-white border-t border-slate-200 px-4 md:px-8">
+        <div className="max-w-7xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+
+          {/* Left Column: Support Intro & Direct Contact Card */}
+          <div className="lg:col-span-5 space-y-6 text-right rtl:text-right ltr:text-left">
+            <div className="space-y-3">
+              <span className="text-xs md:text-sm font-black text-amber-600 uppercase tracking-widest block">
+                {lang === 'ar' ? 'الدعم الفني والطوارئ المباشرة' : lang === 'he' ? 'תמיכה טכנית ודיווח מיידי' : 'DIRECT SUPPORT & REPORTING'}
+              </span>
+              <h3 className="text-2xl md:text-3xl font-black text-slate-900 leading-tight">
+                {lang === 'ar' ? 'هل واجهت مشكلة أو تحتاج مساعدة عاجلة؟' : lang === 'he' ? 'נתקלת בבעיה או זקוק לעזרה דחופה?' : 'Encountered an Issue or Need Urgent Help?'}
+              </h3>
+              <p className="text-xs md:text-sm text-slate-600 font-medium leading-relaxed">
+                {lang === 'ar' ? 'فريق سيسترو متواجد لخدمتك على مدار الساعة للرد على استفساراتك ومعالجة أي بلاغ تقني فوراً.' : lang === 'he' ? 'צוות סיסטרו זמין לשירותך 24/7 לטיפול מהיר בכל פנייה או תקלה.' : 'Our Systro support engineers are available 24/7 to assist you and resolve any reported issues promptly.'}
+              </p>
+            </div>
+
+            {/* Direct Contact Card */}
+            <div className="bg-slate-50 border border-slate-200 p-6 rounded-3xl space-y-5 shadow-sm">
               <div className="space-y-1">
                 <h4 className="text-sm font-black text-slate-800">
                   {lang === 'ar' 
@@ -764,7 +786,7 @@ export default function HomeTab({
               </div>
 
               {/* Phone display */}
-              <div className="flex items-center gap-3 bg-slate-50 px-4 py-3 border border-slate-200 rounded-xl justify-between">
+              <div className="flex items-center gap-3 bg-white px-4 py-3 border border-slate-200 rounded-xl justify-between">
                 <div className="flex items-center gap-2">
                   <div className="p-2 bg-amber-500/10 text-amber-600 rounded-lg">
                     <Phone className="w-4 h-4 text-amber-600" />
@@ -782,7 +804,7 @@ export default function HomeTab({
               <div className="grid grid-cols-2 gap-3">
                 <a 
                   href="tel:+972538316779"
-                  className="py-3 px-4 bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-700 hover:text-slate-900 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-2 cursor-pointer shadow-sm text-center"
+                  className="py-3 px-4 bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 hover:text-slate-900 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-2 cursor-pointer shadow-sm text-center"
                 >
                   <Phone className="w-3.5 h-3.5" />
                   <span>{lang === 'ar' ? 'اتصال مباشر' : lang === 'he' ? 'חיוג ישיר' : 'Direct Call'}</span>
