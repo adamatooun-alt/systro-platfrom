@@ -3,37 +3,42 @@ import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
 
-// Register the PWA service worker and ensure auto-updates
+// Single unified PWA Service Worker lifecycle
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').then((registration) => {
-      console.log('Service Worker registered successfully:', registration.scope);
-      
-      // Check for updates on every page load
-      registration.update();
-      
-      registration.onupdatefound = () => {
-        const installingWorker = registration.installing;
-        if (installingWorker) {
-          installingWorker.onstatechange = () => {
-            if (installingWorker.state === 'installed' && navigator.serviceWorker.controller) {
-              // New update available, wait for it to activate
-              console.log('New update available. Service worker is installing...');
+    if ((import.meta as any).env?.PROD) {
+      const hadController = Boolean(navigator.serviceWorker.controller);
+      let refreshing = false;
+
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (hadController && !refreshing) {
+          refreshing = true;
+          window.location.reload();
+        }
+      });
+
+      navigator.serviceWorker
+        .register('/sw.js')
+        .then((registration) => {
+          registration.update().catch(() => {});
+          registration.onupdatefound = () => {
+            const installingWorker = registration.installing;
+            if (installingWorker) {
+              installingWorker.onstatechange = () => {
+                if (installingWorker.state === 'installed' && navigator.serviceWorker.controller) {
+                  installingWorker.postMessage({ type: 'SKIP_WAITING' });
+                }
+              };
             }
           };
-        }
-      };
-    }).catch((error) => {
-      console.error('Service Worker registration failed:', error);
-    });
-  });
-
-  // Automatically refresh the page when the new service worker takes control (via skipWaiting)
-  let refreshing = false;
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (!refreshing) {
-      refreshing = true;
-      window.location.reload();
+        })
+        .catch(() => {});
+    } else {
+      // Development mode: remove any leftover service worker once without forced reload
+      navigator.serviceWorker
+        .getRegistrations()
+        .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+        .catch(() => {});
     }
   });
 }

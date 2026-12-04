@@ -1,17 +1,15 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
 import { translations } from './translations';
 import { db, auth } from './firebase';
 import { APIProvider, Map as GoogleMap, AdvancedMarker, Pin } from '@vis.gl/react-google-maps';
 import GooglePayButton from '@google-pay/button-react';
-import { SecuritySentinel } from './components/SecuritySentinel';
-import { DirectoryTab } from './components/DirectoryTab';
 
 const API_KEY =
   (typeof window !== 'undefined' && (window as any).ENV?.GOOGLE_MAPS_PLATFORM_KEY) ||
   process.env.GOOGLE_MAPS_PLATFORM_KEY ||
   (import.meta as any).env?.VITE_GOOGLE_MAPS_PLATFORM_KEY ||
   (globalThis as any).GOOGLE_MAPS_PLATFORM_KEY ||
-  'AIzaSyB7xvKPc0DaRvfse9V1xsHApyeigvjaSL8';
+  '';
 import { GoogleAuthProvider, OAuthProvider, signInWithPopup } from 'firebase/auth';
 import { 
   doc, 
@@ -28,7 +26,7 @@ import {
   getDoc,
   increment,
   runTransaction
-} from 'firebase/firestore';
+} from './firebase';
 import { 
   ShieldCheck, 
   Lock, 
@@ -98,18 +96,31 @@ import {
   Building2
 } from 'lucide-react';
 import { ServiceType, RequestStatus, RescueRequest, Technician, Bid, ChatMsg, SystemStats, InAppNotification, PublicGroupMessage } from './types';
-import TrustPortal from './components/TrustPortal';
-import SmtpConfigPanel from './components/SmtpConfigPanel';
-import WhatsAppConfigPanel from './components/WhatsAppConfigPanel';
-import SmsConfigPanel from './components/SmsConfigPanel';
-import LoginPortal from './components/LoginPortal';
-import HomeTab from './components/HomeTab';
-import ClientTab from './components/ClientTab';
-import { AdminPanel } from './components/AdminPanel';
-import TaxiTab from './components/TaxiTab';
-import { StoreTab } from './components/StoreTab';
-import { PwaInstallBanner } from './components/PwaInstallBanner';
-import { PublicGroupChat } from './components/PublicGroupChat';
+
+const SecuritySentinel = lazy(() => import('./components/SecuritySentinel').then(m => ({ default: m.SecuritySentinel })));
+const DirectoryTab = lazy(() => import('./components/DirectoryTab').then(m => ({ default: m.DirectoryTab })));
+const TrustPortal = lazy(() => import('./components/TrustPortal'));
+const SmtpConfigPanel = lazy(() => import('./components/SmtpConfigPanel'));
+const WhatsAppConfigPanel = lazy(() => import('./components/WhatsAppConfigPanel'));
+const SmsConfigPanel = lazy(() => import('./components/SmsConfigPanel'));
+const LoginPortal = lazy(() => import('./components/LoginPortal'));
+const HomeTab = lazy(() => import('./components/HomeTab'));
+const ClientTab = lazy(() => import('./components/ClientTab'));
+const AdminPanel = lazy(() => import('./components/AdminPanel').then(m => ({ default: m.AdminPanel })));
+const TaxiTab = lazy(() => import('./components/TaxiTab'));
+const StoreTab = lazy(() => import('./components/StoreTab').then(m => ({ default: m.StoreTab })));
+const PwaInstallBanner = lazy(() => import('./components/PwaInstallBanner').then(m => ({ default: m.PwaInstallBanner })));
+const PublicGroupChat = lazy(() => import('./components/PublicGroupChat').then(m => ({ default: m.PublicGroupChat })));
+import {
+  setAdminToken,
+  getAdminToken,
+  clearAdminToken,
+  setUserToken,
+  getUserToken,
+  clearUserToken,
+  getAdminHeaders,
+  getSessionHeaders
+} from './utils/authFetch';
 
 enum OperationType {
   CREATE = 'create',
@@ -439,9 +450,12 @@ export default function App() {
   };
 
 
-  // Admin password/code verification state
-  const [isAdminUnlocked, setIsAdminUnlocked] = useState(() => sessionStorage.getItem('systro_admin_unlocked') === 'true');
+  // Server-backed Admin authentication state (token held in memory only)
+  const [isAdminUnlocked, setIsAdminUnlocked] = useState(false);
+  const [adminRequiresSetup, setAdminRequiresSetup] = useState(false);
   const [adminPasswordInput, setAdminPasswordInput] = useState('');
+  const [adminSetupConfirmInput, setAdminSetupConfirmInput] = useState('');
+  const [isAdminAuthLoading, setIsAdminAuthLoading] = useState(false);
 
   // Client Portal Sign-In Simulation State
   const [userRole, setUserRole] = useState<'client' | 'technician' | null>(() => {
@@ -475,22 +489,28 @@ export default function App() {
   const [isTestingSmtp, setIsTestingSmtp] = useState(false);
 
   const fetchSmtpStatus = async () => {
+    if (!getAdminToken()) return;
     try {
-      const response = await fetch('/api/smtp-status');
+      const response = await fetch('/api/smtp-status', {
+        headers: getAdminHeaders()
+      });
       if (response.ok) {
         const data = await response.json();
         setSmtpStatus(data);
+      } else if (response.status === 401 || response.status === 403) {
+        clearAdminToken();
+        setIsAdminUnlocked(false);
       }
     } catch (err) {
       console.error("Error fetching SMTP status:", err);
     }
   };
 
-  // WhatsApp Live Configurations & Testing
+  // WhatsApp Live Configurations & Testing (masked fields only)
   const [whatsAppStatus, setWhatsAppStatus] = useState<{
     configured: boolean;
-    instanceId: string;
-    token: string;
+    instanceIdMasked: string;
+    hasToken: boolean;
     apiUrl: string;
   } | null>(null);
 
@@ -501,8 +521,11 @@ export default function App() {
   } | null>(null);
 
   const fetchWhatsAppStatus = async () => {
+    if (!getAdminToken()) return;
     try {
-      const response = await fetch('/api/whatsapp-status');
+      const response = await fetch('/api/whatsapp-status', {
+        headers: getAdminHeaders()
+      });
       if (response.ok) {
         const data = await response.json();
         setWhatsAppStatus(data);
@@ -513,8 +536,11 @@ export default function App() {
   };
 
   const fetchSmsStatus = async () => {
+    if (!getAdminToken()) return;
     try {
-      const response = await fetch('/api/sms-status');
+      const response = await fetch('/api/sms-status', {
+        headers: getAdminHeaders()
+      });
       if (response.ok) {
         const data = await response.json();
         setSmsStatus(data);
@@ -524,12 +550,25 @@ export default function App() {
     }
   };
 
-  // Fetch SMTP, WhatsApp, and SMS status on tab selection
+  // Check admin auth status and load protected gateway statuses when unlocked
   useEffect(() => {
     if (activeTab === 'admin') {
-      fetchSmtpStatus();
-      fetchWhatsAppStatus();
-      fetchSmsStatus();
+      fetch('/api/admin/auth-status', { headers: getAdminHeaders() })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data) {
+            setAdminRequiresSetup(Boolean(data.requiresSetup));
+            if (data.authenticated) {
+              setIsAdminUnlocked(true);
+              fetchSmtpStatus();
+              fetchWhatsAppStatus();
+              fetchSmsStatus();
+            } else {
+              setIsAdminUnlocked(false);
+            }
+          }
+        })
+        .catch(() => {});
     }
   }, [activeTab]);
 
@@ -767,7 +806,7 @@ export default function App() {
       case 'mechanic': return 'bg-purple-500/10 text-purple-500 border-purple-500/20 hover:bg-purple-500/15';
       case 'towing': return 'bg-amber-500/10 text-amber-500 border-amber-500/20 hover:bg-amber-500/15';
       case 'battery': return 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20 hover:bg-emerald-500/15';
-      default: return 'bg-blue-500/10 text-blue-400 border-blue-500/20 hover:bg-blue-500/15';
+      default: return 'bg-blue-500/10 text-blue-600 border-blue-500/20 hover:bg-blue-500/15';
     }
   };
 
@@ -1100,7 +1139,7 @@ export default function App() {
       try {
         await fetch('/api/requests', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: getSessionHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({ request: testReqObj })
         });
       } catch (apiErr) {
@@ -1129,7 +1168,7 @@ export default function App() {
       if (matchedTechs.length > 0) {
         fetch('/api/dispatch-rescue-notifications', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: getSessionHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             requestDetails: {
               id: testReqId,
@@ -1787,11 +1826,21 @@ export default function App() {
       try {
         const resp = await fetch('/api/user-session/heartbeat', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: getSessionHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({ email: cleanEmail, sessionId: currentSessionId })
         });
-        if (resp.ok) {
+        if (resp.status === 401) {
+          if (Date.now() - lastLoginTimeRef.current > 15000) {
+            clearUserToken();
+            setIsLoggedIn(false);
+            sessionStorage.removeItem('systro_is_logged_in');
+            return;
+          }
+        } else if (resp.ok) {
           const data = await resp.json();
+          if (data.token) {
+            setUserToken(data.token);
+          }
           if (data.kickedOut || data.active === false) {
             if (Date.now() - lastLoginTimeRef.current > 15000) {
               console.warn(`[Server Lock] ${cleanEmail} logged in from another device. Terminating session on this device.`);
@@ -3037,7 +3086,7 @@ export default function App() {
       try {
         await fetch('/api/requests', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: getSessionHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({ request: newReqObj })
         });
       } catch (apiErr) {
@@ -3083,7 +3132,7 @@ export default function App() {
       try {
         fetch('/api/public-group-chat', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: getSessionHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({ message: chatTaskMsg })
         }).catch(err => console.warn("Public group chat post error:", err));
 
@@ -3162,7 +3211,7 @@ export default function App() {
       if (matchedTechs.length > 0) {
         fetch('/api/dispatch-rescue-notifications', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: getSessionHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             requestDetails: {
               id: reqId,
@@ -3219,7 +3268,10 @@ export default function App() {
 
         // Also delete from Express API server cache
         try {
-          await fetch(`/api/requests/${activeRequestId}`, { method: 'DELETE' });
+          await fetch(`/api/requests/${activeRequestId}`, {
+            method: 'DELETE',
+            headers: getSessionHeaders()
+          });
         } catch (e) {}
 
         // Also delete any associated bids from the database
@@ -4030,16 +4082,55 @@ export default function App() {
     }
   };
 
-  // Verify Admin Special Code
-  const handleVerifyAdminCode = () => {
+  // Server-side Admin Passcode Verification & First-Run Setup
+  const handleVerifyAdminCode = async () => {
     const trimmed = adminPasswordInput.trim();
-    if (trimmed === '9988' || trimmed === 'systro2026' || trimmed === '1234') {
-      setIsAdminUnlocked(true);
-      sessionStorage.setItem('systro_admin_unlocked', 'true');
-      triggerToast(lang === 'ar' ? 'تم فتح لوحة الإدارة بنجاح! أهلاً بك.' : 'Admin Panel unlocked successfully! Welcome.', 'success');
-      setAdminPasswordInput('');
-    } else {
-      triggerToast(lang === 'ar' ? 'كود المرور خاطئ! يرجى المحاولة مرة أخرى.' : 'Incorrect passcode! Please try again.', 'error');
+    if (!trimmed) {
+      triggerToast(lang === 'ar' ? 'يرجى إدخال رمز المرور.' : 'Please enter administrator passcode.', 'warning');
+      return;
+    }
+
+    if (adminRequiresSetup) {
+      if (trimmed.length < 8) {
+        triggerToast(lang === 'ar' ? 'يجب أن يتكون رمز المرور من 8 أحرف على الأقل.' : 'Passcode must be at least 8 characters long.', 'warning');
+        return;
+      }
+      if (trimmed !== adminSetupConfirmInput.trim()) {
+        triggerToast(lang === 'ar' ? 'تأكيد رمز المرور غير متطابق.' : 'Passcode confirmation does not match.', 'warning');
+        return;
+      }
+    }
+
+    setIsAdminAuthLoading(true);
+    try {
+      const endpoint = adminRequiresSetup ? '/api/admin/setup' : '/api/admin/login';
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passcode: trimmed })
+      });
+      const data = await response.json();
+
+      if (response.ok && data.success && data.token) {
+        setAdminToken(data.token);
+        setAdminRequiresSetup(false);
+        setIsAdminUnlocked(true);
+        setAdminPasswordInput('');
+        setAdminSetupConfirmInput('');
+        triggerToast(lang === 'ar' ? 'تم فتح لوحة الإدارة بنجاح! أهلاً بك.' : 'Admin Panel unlocked successfully! Welcome.', 'success');
+        fetchSmtpStatus();
+        fetchWhatsAppStatus();
+        fetchSmsStatus();
+      } else {
+        if (data?.requiresSetup) {
+          setAdminRequiresSetup(true);
+        }
+        triggerToast(data?.error || (lang === 'ar' ? 'كود المرور خاطئ! يرجى المحاولة مرة أخرى.' : 'Incorrect passcode! Please try again.'), 'error');
+      }
+    } catch {
+      triggerToast(lang === 'ar' ? 'تعذر الاتصال بخادم التحقق.' : 'Unable to reach verification server.', 'error');
+    } finally {
+      setIsAdminAuthLoading(false);
     }
   };
 
@@ -4247,6 +4338,9 @@ export default function App() {
 
       const data = await response.json();
       if (response.ok && data.success) {
+        if (data.token) {
+          setUserToken(data.token);
+        }
         // Name is optional! If blank, generate random name
         const finalName = enteredName.trim() 
           ? enteredName.trim() 
@@ -4266,30 +4360,66 @@ export default function App() {
     }
   };
 
-  // Sign In Portal Submission Simulator (Backward Compatibility)
-  const handleSendOtp = (e: React.FormEvent) => {
+  // Sign In Portal SMS OTP via real backend endpoints
+  const handleSendOtp = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!phoneNumber) return;
-    setOtpSent(true);
-    triggerToast(lang === 'ar' ? 'تم إرسال رمز التحقق المؤقت OTP إلى جوالك!' : 'Temporary verification code OTP sent to your phone!', 'success');
+    if (!phoneNumber.trim()) {
+      triggerToast(lang === 'ar' ? 'يرجى إدخال رقم هاتف صحيح!' : 'Please enter a valid phone number!', 'warning');
+      return;
+    }
+
+    try {
+      const response = await fetch('/api/send-sms-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: phoneNumber.trim() })
+      });
+      const data = await response.json();
+      if (response.ok && data.success) {
+        setOtpSent(true);
+        triggerToast(lang === 'ar' ? 'تم إرسال رمز التحقق عبر SMS إلى هاتفك!' : 'Verification OTP sent to your phone via SMS!', 'success');
+      } else {
+        triggerToast(data?.error || (lang === 'ar' ? 'تعذر إرسال رمز التحقق عبر SMS حالياً.' : 'Unable to send SMS verification code.'), 'error');
+      }
+    } catch {
+      triggerToast(lang === 'ar' ? 'خطأ في الاتصال ببوابة الرسائل!' : 'SMS gateway connection error!', 'error');
+    }
   };
 
   const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (otpCode === "1234" || otpCode) {
-      const role = portalTab === "client" ? "client" : "technician";
-      const cleanPhone = phoneNumber ? phoneNumber.trim() : "";
-      const resolvedEmail = loggedInUserEmail || (cleanPhone ? `${cleanPhone.replace(/[^0-9]/g, "")}@systro.live` : `user-${Math.floor(1000 + Math.random() * 9000)}@systro.live`);
-      const resolvedName = loggedInUserName || (role === "technician" ? (lang === "ar" ? "فني سيسترو" : "Systro Tech") : (lang === "ar" ? "عميل سيسترو" : "Systro Client"));
+    if (!otpCode.trim()) {
+      triggerToast(lang === 'ar' ? 'يرجى إدخال رمز التحقق المستلم!' : 'Please enter the verification code!', 'warning');
+      return;
+    }
 
-      await handleGoogleSignIn(resolvedEmail, resolvedName);
-      setUserRole(role);
-      sessionStorage.setItem("systro_user_role", role);
-      if (cleanPhone) sessionStorage.setItem("systro_phone_number", cleanPhone);
+    try {
+      const response = await fetch('/api/verify-sms-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: phoneNumber.trim(), code: otpCode.trim() })
+      });
+      const data = await response.json();
+      if (response.ok && data.success) {
+        if (data.token) {
+          setUserToken(data.token);
+        }
+        const role = portalTab === "client" ? "client" : "technician";
+        const cleanPhone = phoneNumber ? phoneNumber.trim() : "";
+        const resolvedEmail = loggedInUserEmail || (cleanPhone ? `${cleanPhone.replace(/[^0-9]/g, "")}@systro.live` : `user-${Math.floor(1000 + Math.random() * 9000)}@systro.live`);
+        const resolvedName = loggedInUserName || (role === "technician" ? (lang === "ar" ? "فني سيسترو" : "Systro Tech") : (lang === "ar" ? "عميل سيسترو" : "Systro Client"));
 
-      triggerToast(lang === "ar" ? "تم تسجيل الدخول بنجاح لبوابة سيسترو الآمنة!" : "Successfully signed in to secure Systro portal!", "success");
-    } else {
-      triggerToast(lang === "ar" ? "رمز التحقق غير صحيح! استخدم 1234 للتجربة." : "Verification code incorrect! Use 1234 to bypass.", "error");
+        await handleGoogleSignIn(resolvedEmail, resolvedName);
+        setUserRole(role);
+        sessionStorage.setItem("systro_user_role", role);
+        if (cleanPhone) sessionStorage.setItem("systro_phone_number", cleanPhone);
+
+        triggerToast(lang === "ar" ? "تم تسجيل الدخول بنجاح لبوابة سيسترو الآمنة!" : "Successfully signed in to secure Systro portal!", "success");
+      } else {
+        triggerToast(data?.error || (lang === "ar" ? "رمز التحقق غير صحيح!" : "Incorrect verification code!"), "error");
+      }
+    } catch {
+      triggerToast(lang === "ar" ? "تعذر التحقق من الرمز!" : "Failed to verify OTP code!", "error");
     }
   };
 
@@ -4323,6 +4453,9 @@ export default function App() {
 
         if (serverCheck.ok) {
           const resJson = await serverCheck.json();
+          if (resJson.token) {
+            setUserToken(resJson.token);
+          }
           if (resJson.conflict) {
             isConflict = true;
             conflictTime = resJson.lastActive || Date.now();
@@ -4342,17 +4475,27 @@ export default function App() {
       }
     }
 
-    // Register active session with server
-    fetch('/api/user-session/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        email: resolvedEmail,
-        sessionId: currentSessionId,
-        forceOverride: true,
-        deviceName: typeof navigator !== 'undefined' && navigator.userAgent.includes('Mobile') ? 'Mobile Device' : 'Desktop Device'
-      })
-    }).catch((e) => console.warn("Server session login error:", e));
+    // Register active session with server and store Bearer token in memory
+    try {
+      const sessionRes = await fetch('/api/user-session/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: resolvedEmail,
+          sessionId: currentSessionId,
+          forceOverride: true,
+          deviceName: typeof navigator !== 'undefined' && navigator.userAgent.includes('Mobile') ? 'Mobile Device' : 'Desktop Device'
+        })
+      });
+      if (sessionRes.ok) {
+        const sessionData = await sessionRes.json();
+        if (sessionData.token) {
+          setUserToken(sessionData.token);
+        }
+      }
+    } catch (e) {
+      console.warn("Server session login error:", e);
+    }
 
     // Broadcast override event to other tabs on same device/browser
     try {
@@ -4458,10 +4601,11 @@ export default function App() {
     if (cleanEmail && !isKickedOut) {
       fetch('/api/user-session/logout', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getSessionHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ email: cleanEmail, sessionId: currentSessionId })
       }).catch(() => {});
     }
+    clearUserToken();
 
     // Reset React state & Session Storage INSTANTLY without awaiting Firestore
     setIsLoggedIn(false);
@@ -4639,57 +4783,59 @@ export default function App() {
   if (!isLoggedIn) {
     return (
       <>
-        <LoginPortal
-          lang={lang}
-          setLang={setLang}
-          toast={toast}
-          enteredName={enteredName}
-          setEnteredName={setEnteredName}
-          enteredEmail={enteredEmail}
-          setEnteredEmail={setEnteredEmail}
-          showGoogleFallbackModal={showGoogleFallbackModal}
-          setShowGoogleFallbackModal={setShowGoogleFallbackModal}
-          showAppleFallbackModal={showAppleFallbackModal}
-          setShowAppleFallbackModal={setShowAppleFallbackModal}
-          handleRealGoogleSignIn={handleRealGoogleSignIn}
-          handleRealAppleSignIn={handleRealAppleSignIn}
-          handleGoogleSignIn={handleGoogleSignIn}
-          triggerToast={triggerToast}
-          t={t}
-        />
+        <Suspense fallback={<div className="min-h-screen bg-slate-50 flex items-center justify-center text-sm font-bold text-slate-500">جاري التحميل...</div>}>
+          <LoginPortal
+            lang={lang}
+            setLang={setLang}
+            toast={toast}
+            enteredName={enteredName}
+            setEnteredName={setEnteredName}
+            enteredEmail={enteredEmail}
+            setEnteredEmail={setEnteredEmail}
+            showGoogleFallbackModal={showGoogleFallbackModal}
+            setShowGoogleFallbackModal={setShowGoogleFallbackModal}
+            showAppleFallbackModal={showAppleFallbackModal}
+            setShowAppleFallbackModal={setShowAppleFallbackModal}
+            handleRealGoogleSignIn={handleRealGoogleSignIn}
+            handleRealAppleSignIn={handleRealAppleSignIn}
+            handleGoogleSignIn={handleGoogleSignIn}
+            triggerToast={triggerToast}
+            t={t}
+          />
+        </Suspense>
 
         {/* Concurrent Device Session Block Modal (Prevents simultaneous email logins on multiple phones) */}
         {activeSessionConflict && (
-          <div className="fixed inset-0 z-[999999] bg-black/90 backdrop-blur-xl flex items-center justify-center p-4 animate-in fade-in duration-200">
-            <div className="bg-[#0A0D14] border-2 border-red-500/50 rounded-3xl max-w-md w-full p-6 text-right space-y-5 shadow-2xl shadow-red-950/60 relative overflow-hidden">
+          <div className="fixed inset-0 z-[999999] bg-slate-900/40 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200">
+            <div className="bg-white border-2 border-red-300 rounded-3xl max-w-md w-full p-6 text-right space-y-5 shadow-2xl relative overflow-hidden">
               <div className="absolute -top-12 -right-12 w-32 h-32 bg-red-500/10 rounded-full blur-2xl pointer-events-none" />
 
-              <div className="flex items-center gap-3 border-b border-gray-800 pb-4">
-                <div className="w-12 h-12 rounded-2xl bg-red-500/15 border border-red-500/30 flex items-center justify-center shrink-0">
-                  <Smartphone className="w-6 h-6 text-red-400 animate-pulse" />
+              <div className="flex items-center gap-3 border-b border-slate-200 pb-4">
+                <div className="w-12 h-12 rounded-2xl bg-red-50 border border-red-200 flex items-center justify-center shrink-0">
+                  <Smartphone className="w-6 h-6 text-red-600 animate-pulse" />
                 </div>
                 <div>
-                  <h3 className="text-base font-black text-white">
+                  <h3 className="text-base font-black text-slate-900">
                     {lang === 'ar' ? '⛔ الحساب مفتوح ونشط على هاتف آخر!' : '⛔ Account Active on Another Device!'}
                   </h3>
-                  <p className="text-[11px] font-bold text-red-400/90 mt-0.5">
+                  <p className="text-[11px] font-bold text-red-600 mt-0.5">
                     {lang === 'ar' ? 'تم كشف جلسة نشطة على جهاز آخر لنفس الإيميل' : 'Active session detected on another device'}
                   </p>
                 </div>
               </div>
 
-              <div className="space-y-3 bg-[#05070C] p-4 rounded-2xl border border-gray-800/80 text-xs font-semibold leading-relaxed text-gray-300">
+              <div className="space-y-3 bg-slate-50 p-4 rounded-2xl border border-slate-200 text-xs font-semibold leading-relaxed text-slate-700">
                 <p>
                   {lang === 'ar'
                     ? `البريد الإلكتروني (${activeSessionConflict.email}) مسجّل دخوله حالياً ونشط على هاتف أو جهاز آخر.`
                     : `The email (${activeSessionConflict.email}) is currently logged in and active on another device.`}
                 </p>
-                <p className="text-amber-400 font-bold">
+                <p className="text-amber-700 font-bold">
                   {lang === 'ar'
                     ? '🔒 حمايةً لأمان حسابك وموثوقية البيانات، يمنع النظام تشغيل نفس الحساب على جهازين في وقت واحد.'
                     : '🔒 To maintain security and data integrity, operating the same account on multiple devices simultaneously is restricted.'}
                 </p>
-                <p className="text-gray-400 text-[11px]">
+                <p className="text-slate-600 text-[11px]">
                   {lang === 'ar'
                     ? 'يمكنك إنهاء الجلسة على الهاتف الآخر وتسجيل الدخول هنا فوراً بالنقر على الزر أدناه:'
                     : 'You can terminate the active session on the other device and log in here immediately:'}
@@ -4709,7 +4855,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setActiveSessionConflict(null)}
-                  className="w-full py-2.5 px-4 bg-[#111622] hover:bg-[#1A202C] text-gray-400 hover:text-white font-bold text-xs rounded-xl border border-gray-800 transition-all cursor-pointer text-center"
+                  className="w-full py-2.5 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-slate-900 font-bold text-xs rounded-xl border border-slate-200 transition-all cursor-pointer text-center"
                 >
                   {lang === 'ar' ? 'إلغاء ❌' : 'Cancel ❌'}
                 </button>
@@ -4720,29 +4866,29 @@ export default function App() {
 
         {/* Kicked Out Notice Modal */}
         {kickedOutNotice && (
-          <div className="fixed inset-0 z-[999999] bg-black/90 backdrop-blur-xl flex items-center justify-center p-4 animate-in fade-in duration-200">
-            <div className="bg-[#0A0D14] border-2 border-amber-500/50 rounded-3xl max-w-md w-full p-6 text-right space-y-5 shadow-2xl shadow-amber-950/60 relative overflow-hidden">
-              <div className="flex items-center gap-3 border-b border-gray-800 pb-4">
-                <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0">
-                  <ShieldAlert className="w-6 h-6 text-amber-400 animate-bounce" />
+          <div className="fixed inset-0 z-[999999] bg-slate-900/40 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200">
+            <div className="bg-white border-2 border-amber-300 rounded-3xl max-w-md w-full p-6 text-right space-y-5 shadow-2xl relative overflow-hidden">
+              <div className="flex items-center gap-3 border-b border-slate-200 pb-4">
+                <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-center shrink-0">
+                  <ShieldAlert className="w-6 h-6 text-amber-600 animate-bounce" />
                 </div>
                 <div>
-                  <h3 className="text-base font-black text-white">
+                  <h3 className="text-base font-black text-slate-900">
                     {lang === 'ar' ? '⚠️ تم تسجيل الدخول إلى حسابك من هاتف آخر!' : '⚠️ Account Signed In on Another Device!'}
                   </h3>
-                  <p className="text-[11px] font-bold text-amber-400/90 mt-0.5">
+                  <p className="text-[11px] font-bold text-amber-700 mt-0.5">
                     {lang === 'ar' ? 'تنبيه أمني وإغلاق تلقائي للجلسة' : 'Security Notice - Session Terminated'}
                   </p>
                 </div>
               </div>
 
-              <div className="space-y-3 bg-[#05070C] p-4 rounded-2xl border border-gray-800/80 text-xs font-semibold leading-relaxed text-gray-300">
+              <div className="space-y-3 bg-slate-50 p-4 rounded-2xl border border-slate-200 text-xs font-semibold leading-relaxed text-slate-700">
                 <p>
                   {lang === 'ar'
                     ? `تم فتح وتأكيد تسجيل الدخول بحسابك (${kickedOutNotice}) من هاتف أو جهاز آخر.`
                     : `Your account (${kickedOutNotice}) was accessed and signed in from another device.`}
                 </p>
-                <p className="text-amber-400 font-bold">
+                <p className="text-amber-700 font-bold">
                   {lang === 'ar'
                     ? 'حفاظاً على سلامة بياناتك ومنع التضارب، تم إنهاء الجلسة على هذا الجهاز تلقائياً.'
                     : 'To protect your data and prevent conflict, the session on this device has been closed.'}
@@ -4758,7 +4904,7 @@ export default function App() {
                   sessionStorage.removeItem('systro_saved_apple_email');
                   sessionStorage.removeItem('systro_saved_apple_name');
                 }}
-                className="w-full py-3 px-4 bg-amber-500 hover:bg-amber-400 text-black font-black text-xs rounded-2xl shadow-lg shadow-amber-500/20 transition-all cursor-pointer text-center active:scale-95"
+                className="w-full py-3 px-4 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs rounded-2xl shadow-lg shadow-amber-500/20 transition-all cursor-pointer text-center active:scale-95"
               >
                 {lang === 'ar' ? 'حسناً، فهمت 🔒' : 'Understood 🔒'}
               </button>
@@ -4773,12 +4919,12 @@ export default function App() {
     <div className="min-h-screen bg-slate-50 text-slate-800 font-sans antialiased selection:bg-amber-500 selection:text-black pb-24 md:pb-0">
       
       {/* Custom Top Announcement Bar Featuring Ali */}
-      <div id="ali-premium-top-banner" className="relative z-50 bg-gradient-to-r from-amber-500/15 via-orange-500/10 to-amber-500/15 border-b border-amber-500/20 py-2.5 px-4 text-center select-none flex items-center justify-center gap-2">
+      <div id="ali-premium-top-banner" className="relative z-50 bg-amber-50 border-b border-amber-200 py-2.5 px-4 text-center select-none flex items-center justify-center gap-2">
         <span className="relative flex h-2 w-2">
           <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
           <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500"></span>
         </span>
-        <span className="text-[11px] sm:text-xs font-black text-amber-400 tracking-wide">
+        <span className="text-[11px] sm:text-xs font-black text-amber-800 tracking-wide">
           {lang === 'ar' 
             ? `الحساب المسجل: ${isLoggedIn && loggedInUserName ? loggedInUserName : (loggedInUserEmail || 'حساب معتمد')} | المنصة الرقمية المعتمدة للإنقاذ السريع 🛠️✨` 
             : lang === 'he'
@@ -4789,17 +4935,17 @@ export default function App() {
 
       {/* Smart Cloud Database (Firebase) Quota / Billing Warning Banner */}
       {dbError && (
-        <div className="relative z-50 bg-red-950/90 border-b border-red-500/30 p-4 text-center animate-in slide-in-from-top duration-300">
+        <div className="relative z-50 bg-red-50 border-b border-red-200 p-4 text-center animate-in slide-in-from-top duration-300">
           <div className="max-w-4xl mx-auto flex flex-col sm:flex-row items-center justify-center gap-3">
             <span className="w-2.5 h-2.5 bg-red-500 rounded-full animate-ping shrink-0" />
-            <p className="text-xs sm:text-sm font-bold text-red-200">
+            <p className="text-xs sm:text-sm font-bold text-red-900">
               {lang === 'ar' 
                 ? `⚠️ تنبيه النظام: تم تجاوز حد الاستخدام المجاني (الـ Quota) أو تم تعطيل الفوترة على حساب Firebase الخاص بك. يرجى ترقية الحساب في لوحة تحكم Firebase وتفعيل الدفع (Billing) للمزامنة الفورية.`
                 : `⚠️ Cloud Database Limit Exceeded / Billing Disabled on your Firebase project. Please upgrade to the Blaze plan or resolve billing in Firebase Console to restore instant live sync.`}
             </p>
             <button 
               onClick={() => setDbError(null)}
-              className="text-[10px] bg-red-900/60 hover:bg-red-900 text-red-300 border border-red-500/30 px-2.5 py-1 rounded-lg transition-colors font-black cursor-pointer"
+              className="text-[10px] bg-red-100 hover:bg-red-200 text-red-800 border border-red-200 px-2.5 py-1 rounded-lg transition-colors font-black cursor-pointer"
             >
               {lang === 'ar' ? 'إغلاق التنبيه' : 'Dismiss'}
             </button>
@@ -4809,14 +4955,14 @@ export default function App() {
 
       {/* Dynamic Toast Alerts */}
       {toast && (
-        <div className={`fixed top-6 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 p-4 px-6 rounded-2xl border shadow-2xl backdrop-blur-md animate-fade-in transition-all ${
+        <div className={`fixed top-6 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 p-4 px-6 rounded-2xl border shadow-xl backdrop-blur-md animate-fade-in transition-all ${
           toast.type === 'success' 
-            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400' 
+            ? 'bg-emerald-50 border-emerald-200 text-emerald-900' 
             : toast.type === 'warning'
-            ? 'bg-amber-500/10 border-amber-500/30 text-amber-400'
+            ? 'bg-amber-50 border-amber-200 text-amber-900'
             : toast.type === 'error'
-            ? 'bg-red-500/10 border-red-500/30 text-red-400'
-            : 'bg-blue-500/10 border-blue-500/30 text-blue-400'
+            ? 'bg-red-50 border-red-200 text-red-900'
+            : 'bg-blue-50 border-blue-200 text-blue-900'
         }`}>
           {toast.type === 'success' && <CheckCircle2 className="w-5 h-5 shrink-0" />}
           {toast.type === 'warning' && <AlertTriangle className="w-5 h-5 shrink-0" />}
@@ -4908,7 +5054,7 @@ export default function App() {
         <div className="fixed inset-0 z-50 flex justify-end" style={{ direction: lang === 'ar' ? 'rtl' : 'ltr' }}>
           {/* Backdrop */}
           <div 
-            className="absolute inset-0 bg-slate-950/40 backdrop-blur-sm transition-opacity"
+            className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm transition-opacity"
             onClick={() => setIsNotificationCenterOpen(false)}
           />
 
@@ -5147,8 +5293,8 @@ export default function App() {
             </div>
 
             {/* Footer informational */}
-            <div className="p-4 bg-[#0A0B10] border-t border-gray-800 text-center select-none">
-              <span className="text-[10px] font-bold text-gray-500 block">
+            <div className="p-4 bg-slate-50 border-t border-slate-200 text-center select-none">
+              <span className="text-[10px] font-bold text-slate-500 block">
                 {lang === 'ar' ? '✓ نظام مشغل ومؤمن بالكامل بواسطة سيسترو السحابي' : '✓ Powered & secured by Systro Cloud System'}
               </span>
             </div>
@@ -5157,7 +5303,9 @@ export default function App() {
       )}
 
       {/* FLOATING PWA INSTALLATION BANNER */}
-      <PwaInstallBanner lang={lang === 'he' ? 'en' : (lang as any)} triggerToast={triggerToast} />
+      <Suspense fallback={null}>
+        <PwaInstallBanner lang={lang === 'he' ? 'en' : (lang as any)} triggerToast={triggerToast} />
+      </Suspense>
 
 
 
@@ -5398,86 +5546,94 @@ export default function App() {
 
       {/* CORE HERO LANDING VIEW (Home) */}
       {activeTab === 'home' && (
-        <HomeTab
-          lang={lang}
-          isLoggedIn={isLoggedIn}
-          setIsLoggedIn={setIsLoggedIn}
-          userRole={userRole}
-          setUserRole={setUserRole as any}
-          setActiveTab={setActiveTab as any}
-          t={t}
-          stats={stats}
-          servicesList={servicesList}
-          setSelectedService={setSelectedService}
-          enteredName={enteredName}
-          setEnteredName={setEnteredName}
-          enteredEmail={enteredEmail}
-          setEnteredEmail={setEnteredEmail}
-          handleGoogleSignIn={handleGoogleSignIn}
-          triggerToast={triggerToast}
-          loggedInUserName={loggedInUserName}
-          loggedInUserEmail={loggedInUserEmail}
-          showSosButton={showSosButton}
-          setShowSosButton={setShowSosButton}
-        />
+        <Suspense fallback={<div className="p-8 text-center text-sm font-bold text-slate-500">جاري التحميل...</div>}>
+          <HomeTab
+            lang={lang}
+            isLoggedIn={isLoggedIn}
+            setIsLoggedIn={setIsLoggedIn}
+            userRole={userRole}
+            setUserRole={setUserRole as any}
+            setActiveTab={setActiveTab as any}
+            t={t}
+            stats={stats}
+            servicesList={servicesList}
+            setSelectedService={setSelectedService}
+            enteredName={enteredName}
+            setEnteredName={setEnteredName}
+            enteredEmail={enteredEmail}
+            setEnteredEmail={setEnteredEmail}
+            handleGoogleSignIn={handleGoogleSignIn}
+            triggerToast={triggerToast}
+            loggedInUserName={loggedInUserName}
+            loggedInUserEmail={loggedInUserEmail}
+            showSosButton={showSosButton}
+            setShowSosButton={setShowSosButton}
+          />
+        </Suspense>
       )}
 
       {/* CLIENT DEDICATED PAGE (صفحة عميل) */}
       {activeTab === 'client' && (
-        <ClientTab
-          lang={lang}
-          pinnedLocation={pinnedLocation}
-          setPinnedLocation={setPinnedLocation}
-          detectCurrentLocation={detectCurrentLocation}
-          hasValidKey={hasValidKey}
-          isMapAuthFailed={isMapAuthFailed}
-          mapsKey={mapsKey}
-          mapPctToLatLng={mapPctToLatLng}
-          latLngToMapPct={latLngToMapPct}
-          simStatus={simStatus}
-          selectedBid={selectedBid}
-          technicians={technicians}
-          techCoordinates={techCoordinates}
-          triggerToast={triggerToast}
-          userRole={userRole as any}
-          loggedInUserEmail={loggedInUserEmail}
-          loggedInUserName={loggedInUserName}
-          userAvatar={userAvatar}
-          t={t}
-        />
+        <Suspense fallback={<div className="p-8 text-center text-sm font-bold text-slate-500">جاري التحميل...</div>}>
+          <ClientTab
+            lang={lang}
+            pinnedLocation={pinnedLocation}
+            setPinnedLocation={setPinnedLocation}
+            detectCurrentLocation={detectCurrentLocation}
+            hasValidKey={hasValidKey}
+            isMapAuthFailed={isMapAuthFailed}
+            mapsKey={mapsKey}
+            mapPctToLatLng={mapPctToLatLng}
+            latLngToMapPct={latLngToMapPct}
+            simStatus={simStatus}
+            selectedBid={selectedBid}
+            technicians={technicians}
+            techCoordinates={techCoordinates}
+            triggerToast={triggerToast}
+            userRole={userRole as any}
+            loggedInUserEmail={loggedInUserEmail}
+            loggedInUserName={loggedInUserName}
+            userAvatar={userAvatar}
+            t={t}
+          />
+        </Suspense>
       )}
 
       {/* TAXI & VIP RIDE PORTAL */}
       {activeTab === 'taxi' && (
-        <TaxiTab
-          lang={lang}
-          isLoggedIn={isLoggedIn}
-          loggedInUserName={loggedInUserName}
-          loggedInUserEmail={loggedInUserEmail}
-          userRole={userRole}
-          setActiveTab={setActiveTab as any}
-          triggerToast={triggerToast}
-          mapsKey={mapsKey}
-          pinnedLocation={pinnedLocation}
-          phoneNumber={phoneNumber}
-          playServiceAlertSound={playServiceAlertSound}
-        />
+        <Suspense fallback={<div className="p-8 text-center text-sm font-bold text-slate-500">جاري التحميل...</div>}>
+          <TaxiTab
+            lang={lang}
+            isLoggedIn={isLoggedIn}
+            loggedInUserName={loggedInUserName}
+            loggedInUserEmail={loggedInUserEmail}
+            userRole={userRole}
+            setActiveTab={setActiveTab as any}
+            triggerToast={triggerToast}
+            mapsKey={mapsKey}
+            pinnedLocation={pinnedLocation}
+            phoneNumber={phoneNumber}
+            playServiceAlertSound={playServiceAlertSound}
+          />
+        </Suspense>
       )}
 
       {/* ONLINE STORE & AUTO PARTS TAB */}
       {activeTab === 'store' && (
-        <StoreTab
-          lang={lang === 'he' ? 'en' : (lang as any)}
-          t={t}
-          userRole={userRole as any}
-          isAdminUnlocked={isAdminUnlocked}
-          triggerToast={triggerToast}
-          onNavigateToAdmin={() => setActiveTab('admin')}
-          phoneNumber={phoneNumber}
-          clientName={loggedInUserName || enteredName}
-          userEmail={loggedInUserEmail || enteredEmail}
-          playServiceAlertSound={playServiceAlertSound}
-        />
+        <Suspense fallback={<div className="p-8 text-center text-sm font-bold text-slate-500">جاري التحميل...</div>}>
+          <StoreTab
+            lang={lang === 'he' ? 'en' : (lang as any)}
+            t={t}
+            userRole={userRole as any}
+            isAdminUnlocked={isAdminUnlocked}
+            triggerToast={triggerToast}
+            onNavigateToAdmin={() => setActiveTab('admin')}
+            phoneNumber={phoneNumber}
+            clientName={loggedInUserName || enteredName}
+            userEmail={loggedInUserEmail || enteredEmail}
+            playServiceAlertSound={playServiceAlertSound}
+          />
+        </Suspense>
       )}
 
 
@@ -5487,17 +5643,17 @@ export default function App() {
         <div className="max-w-7xl mx-auto px-4 md:px-8 py-8 animate-fade-in space-y-8 text-right rtl:text-right ltr:text-left">
           
           {/* Header Banner */}
-          <div className="bg-gradient-to-r from-[#0F1424] via-[#161D33] to-[#0F1424] border border-amber-500/30 p-6 md:p-8 rounded-3xl space-y-4 shadow-2xl relative overflow-hidden">
+          <div className="bg-white border border-amber-200 p-6 md:p-8 rounded-3xl space-y-4 shadow-sm relative overflow-hidden">
             <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
               <div className="space-y-2">
-                <div className="inline-flex items-center gap-2 px-3.5 py-1 bg-amber-500/15 border border-amber-500/30 rounded-full text-amber-400 text-xs font-black">
-                  <Globe className="w-4 h-4 text-amber-400 animate-spin-slow" />
+                <div className="inline-flex items-center gap-2 px-3.5 py-1 bg-amber-50 border border-amber-200 rounded-full text-amber-800 text-xs font-black">
+                  <Globe className="w-4 h-4 text-amber-600 animate-spin-slow" />
                   <span>{lang === 'ar' ? 'قسم عامة الموحد والخدمات المباشرة 🌐' : 'Systro Global Hub 🌐'}</span>
                 </div>
-                <h2 className="text-2xl md:text-3xl font-black text-white">
+                <h2 className="text-2xl md:text-3xl font-black text-slate-900">
                   {lang === 'ar' ? 'أهلاً بك في القسم العام' : 'Welcome to Systro Hub'}
                 </h2>
-                <p className="text-xs md:text-sm text-gray-300 font-semibold max-w-2xl leading-relaxed">
+                <p className="text-xs md:text-sm text-slate-600 font-semibold max-w-2xl leading-relaxed">
                   {lang === 'ar' 
                     ? 'مركز شامل يربطك فوراً بكافة خدمات الطرق، طلبات التكسي المباشرة، متجر قطع الغيار، ودليل الفنيين والخبراء المعتمدين بالشبكة.' 
                     : 'A unified global hub connecting you instantly to roadside emergency rescue, direct taxi booking, auto parts store, and verified technician network.'}
@@ -5507,9 +5663,9 @@ export default function App() {
               {/* Action button to open left side drawer menu */}
               <button
                 onClick={() => setIsLeftMenuOpen(true)}
-                className="px-5 py-3.5 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-black font-black text-xs rounded-2xl shadow-xl transition-all cursor-pointer flex items-center gap-2 shrink-0 active:scale-95"
+                className="px-5 py-3.5 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-black text-xs rounded-2xl shadow-md transition-all cursor-pointer flex items-center gap-2 shrink-0 active:scale-95"
               >
-                <Globe className="w-5 h-5 text-black" />
+                <Globe className="w-5 h-5 text-slate-950" />
                 <span>{lang === 'ar' ? 'فتح قائمة عامة الجانبية (من اليسار) ⬅️' : 'Open General Menu (Left) ⬅️'}</span>
               </button>
             </div>
@@ -5519,16 +5675,16 @@ export default function App() {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
             
             {/* Module 1: VIP Taxi Rides */}
-            <div className="p-6 bg-[#0F1424] border border-amber-500/30 hover:border-amber-500/60 rounded-3xl space-y-4 transition-all hover:shadow-xl hover:shadow-amber-500/10 group">
-              <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 group-hover:scale-110 transition-transform">
+            <div className="p-6 bg-white border border-amber-200 hover:border-amber-400 rounded-3xl space-y-4 transition-all shadow-sm hover:shadow-md group">
+              <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-600 group-hover:scale-110 transition-transform">
                 <Car className="w-6 h-6" />
               </div>
               <div className="space-y-1">
-                <h3 className="text-base font-black text-white flex items-center gap-2">
+                <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
                   <span>🚕</span>
                   <span>{lang === 'ar' ? 'تكسي وسفريات VIP' : 'VIP Taxi & Rides'}</span>
                 </h3>
-                <p className="text-xs text-gray-400 font-medium leading-relaxed">
+                <p className="text-xs text-slate-600 font-medium leading-relaxed">
                   {lang === 'ar' 
                     ? 'احجز رحلاتك وتوصيلك الخاص بمركبات تكسي مجهزة وسائقين معتمدين بكل سهولة.' 
                     : 'Book private VIP rides and taxi transfers with verified driver network.'}
@@ -5536,23 +5692,23 @@ export default function App() {
               </div>
               <button
                 onClick={() => setActiveTab('taxi')}
-                className="w-full py-2.5 bg-amber-500 hover:bg-amber-400 text-black font-black text-xs rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-1.5 font-bold"
+                className="w-full py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-1.5"
               >
                 <span>{lang === 'ar' ? 'دخول بوابة التكسي 🚕' : 'Go to Taxi Hub 🚕'}</span>
               </button>
             </div>
 
             {/* Module 2: Roadside Services (Customer Portal) */}
-            <div className="p-6 bg-[#0F1424] border border-gray-800 hover:border-amber-500/50 rounded-3xl space-y-4 transition-all hover:shadow-xl group">
-              <div className="w-12 h-12 rounded-2xl bg-blue-500/15 border border-blue-500/30 flex items-center justify-center text-blue-400 group-hover:scale-110 transition-transform">
+            <div className="p-6 bg-white border border-slate-200 hover:border-amber-400 rounded-3xl space-y-4 transition-all shadow-sm hover:shadow-md group">
+              <div className="w-12 h-12 rounded-2xl bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600 group-hover:scale-110 transition-transform">
                 <Wrench className="w-6 h-6" />
               </div>
               <div className="space-y-1">
-                <h3 className="text-base font-black text-white flex items-center gap-2">
+                <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
                   <span>🛠️</span>
                   <span>{lang === 'ar' ? 'خدمات الطرق والإنقاذ' : 'Roadside Rescue'}</span>
                 </h3>
-                <p className="text-xs text-gray-400 font-medium leading-relaxed">
+                <p className="text-xs text-slate-600 font-medium leading-relaxed">
                   {lang === 'ar' 
                     ? 'طلب ونش سحب، بنشر إطارات، اشتراك بطارية، أو شحن وقود مع تتبع الخريطة مباشرة.' 
                     : 'Request towing, flat tire, battery jump start or fuel delivery with live GPS map.'}
@@ -5564,23 +5720,23 @@ export default function App() {
                   sessionStorage.setItem('systro_user_role', 'client');
                   setActiveTab('client');
                 }}
-                className="w-full py-2.5 bg-[#1A233A] hover:bg-[#222E4D] text-white font-black text-xs rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-1.5 border border-gray-700 font-bold"
+                className="w-full py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-900 font-black text-xs rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-1.5 border border-slate-200"
               >
                 <span>{lang === 'ar' ? 'دخول لوحة الزبون 👤' : 'Open Customer Portal 👤'}</span>
               </button>
             </div>
 
             {/* Module 3: Technicians Directory */}
-            <div className="p-6 bg-[#0F1424] border border-gray-800 hover:border-amber-500/50 rounded-3xl space-y-4 transition-all hover:shadow-xl group">
-              <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 group-hover:scale-110 transition-transform">
+            <div className="p-6 bg-white border border-slate-200 hover:border-amber-400 rounded-3xl space-y-4 transition-all shadow-sm hover:shadow-md group">
+              <div className="w-12 h-12 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-600 group-hover:scale-110 transition-transform">
                 <Users className="w-6 h-6" />
               </div>
               <div className="space-y-1">
-                <h3 className="text-base font-black text-white flex items-center gap-2">
+                <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
                   <span>👥</span>
                   <span>{lang === 'ar' ? 'دليل الفنيين والخبراء' : 'Technicians Directory'}</span>
                 </h3>
-                <p className="text-xs text-gray-400 font-medium leading-relaxed">
+                <p className="text-xs text-slate-600 font-medium leading-relaxed">
                   {lang === 'ar' 
                     ? 'تصفح قائمة الفنيين المفعلين، تخصصاتهم، تقييماتهم ورقم تواصلهم المباشر.' 
                     : 'Browse directory of active technicians, specialties, ratings and direct contact.'}
@@ -5588,23 +5744,23 @@ export default function App() {
               </div>
               <button
                 onClick={() => setActiveTab('directory')}
-                className="w-full py-2.5 bg-[#1A233A] hover:bg-[#222E4D] text-white font-black text-xs rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-1.5 border border-gray-700 font-bold"
+                className="w-full py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-900 font-black text-xs rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-1.5 border border-slate-200"
               >
                 <span>{lang === 'ar' ? 'استعراض دليل الفنيين 👥' : 'Browse Directory 👥'}</span>
               </button>
             </div>
 
             {/* Module 4: Auto Parts Store */}
-            <div className="p-6 bg-[#0F1424] border border-gray-800 hover:border-amber-500/50 rounded-3xl space-y-4 transition-all hover:shadow-xl group">
-              <div className="w-12 h-12 rounded-2xl bg-purple-500/15 border border-purple-500/30 flex items-center justify-center text-purple-400 group-hover:scale-110 transition-transform">
+            <div className="p-6 bg-white border border-slate-200 hover:border-amber-400 rounded-3xl space-y-4 transition-all shadow-sm hover:shadow-md group">
+              <div className="w-12 h-12 rounded-2xl bg-purple-50 border border-purple-200 flex items-center justify-center text-purple-600 group-hover:scale-110 transition-transform">
                 <ShoppingBag className="w-6 h-6" />
               </div>
               <div className="space-y-1">
-                <h3 className="text-base font-black text-white flex items-center gap-2">
+                <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
                   <span>🛒</span>
                   <span>{lang === 'ar' ? 'متجر قطع الغيار والزيوت' : 'Auto Parts Store'}</span>
                 </h3>
-                <p className="text-xs text-gray-400 font-medium leading-relaxed">
+                <p className="text-xs text-slate-600 font-medium leading-relaxed">
                   {lang === 'ar' 
                     ? 'تسوق أفضل قطع غيار السيارات الأصلية، بطاريات، وزيوت مع خدمة الشحن والتوصيل.' 
                     : 'Shop genuine car parts, batteries, lubricants with direct delivery.'}
@@ -5612,23 +5768,23 @@ export default function App() {
               </div>
               <button
                 onClick={() => setActiveTab('store')}
-                className="w-full py-2.5 bg-[#1A233A] hover:bg-[#222E4D] text-white font-black text-xs rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-1.5 border border-gray-700 font-bold"
+                className="w-full py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-900 font-black text-xs rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-1.5 border border-slate-200"
               >
                 <span>{lang === 'ar' ? 'دخول المتجر 🛒' : 'Open Store 🛒'}</span>
               </button>
             </div>
 
             {/* Module 5: Operations Radar */}
-            <div className="p-6 bg-[#0F1424] border border-gray-800 hover:border-amber-500/50 rounded-3xl space-y-4 transition-all hover:shadow-xl group">
-              <div className="w-12 h-12 rounded-2xl bg-orange-500/15 border border-orange-500/30 flex items-center justify-center text-orange-400 group-hover:scale-110 transition-transform">
+            <div className="p-6 bg-white border border-slate-200 hover:border-amber-400 rounded-3xl space-y-4 transition-all shadow-sm hover:shadow-md group">
+              <div className="w-12 h-12 rounded-2xl bg-orange-50 border border-orange-200 flex items-center justify-center text-orange-600 group-hover:scale-110 transition-transform">
                 <Activity className="w-6 h-6" />
               </div>
               <div className="space-y-1">
-                <h3 className="text-base font-black text-white flex items-center gap-2">
+                <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
                   <span>🛠️</span>
                   <span>{lang === 'ar' ? 'لوحة ومهمات الفنيين' : 'Technician Panel'}</span>
                 </h3>
-                <p className="text-xs text-gray-400 font-medium leading-relaxed">
+                <p className="text-xs text-slate-600 font-medium leading-relaxed">
                   {lang === 'ar' 
                     ? 'لوحة متابعة البلاغات والمهمات الحية للفنيين والخبراء المستقلين بالشبكة.' 
                     : 'Monitor live emergency alerts and task requests on the radar.'}
@@ -5640,23 +5796,23 @@ export default function App() {
                   sessionStorage.setItem('systro_user_role', 'technician');
                   setActiveTab('simulator');
                 }}
-                className="w-full py-2.5 bg-[#1A233A] hover:bg-[#222E4D] text-white font-black text-xs rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-1.5 border border-gray-700 font-bold"
+                className="w-full py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-900 font-black text-xs rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-1.5 border border-slate-200"
               >
                 <span>{lang === 'ar' ? 'دخول لوحة الفنيين 🛠️' : 'Open Provider Panel 🛠️'}</span>
               </button>
             </div>
 
             {/* Module 6: Escrow Vault & Security */}
-            <div className="p-6 bg-[#0F1424] border border-gray-800 hover:border-amber-500/50 rounded-3xl space-y-4 transition-all hover:shadow-xl group">
-              <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 group-hover:scale-110 transition-transform">
+            <div className="p-6 bg-white border border-slate-200 hover:border-amber-400 rounded-3xl space-y-4 transition-all shadow-sm hover:shadow-md group">
+              <div className="w-12 h-12 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-600 group-hover:scale-110 transition-transform">
                 <ShieldCheck className="w-6 h-6" />
               </div>
               <div className="space-y-1">
-                <h3 className="text-base font-black text-white flex items-center gap-2">
+                <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
                   <span>🛡️</span>
                   <span>{lang === 'ar' ? 'خزنة الضمان المالي 100%' : '100% Escrow Vault'}</span>
                 </h3>
-                <p className="text-xs text-gray-400 font-medium leading-relaxed">
+                <p className="text-xs text-slate-600 font-medium leading-relaxed">
                   {lang === 'ar' 
                     ? 'حماية وأمان مالي متكامل للعميل والفني مع ضمان حجز المبالغ لحين إتمام الخدمة.' 
                     : 'Full payment protection for both clients and technicians with escrow locking.'}
@@ -5664,7 +5820,7 @@ export default function App() {
               </div>
               <button
                 onClick={() => setIsSentinelOpen(true)}
-                className="w-full py-2.5 bg-[#1A233A] hover:bg-[#222E4D] text-white font-black text-xs rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-1.5 border border-gray-700 font-bold"
+                className="w-full py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-900 font-black text-xs rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-1.5 border border-slate-200"
               >
                 <span>{lang === 'ar' ? 'تفقد الضمان المالي 🛡️' : 'Check Escrow Security 🛡️'}</span>
               </button>
@@ -5680,13 +5836,13 @@ export default function App() {
         <div className="max-w-7xl mx-auto px-4 md:px-8 py-8 animate-fade-in space-y-8">
           
           {/* Header block info */}
-          <div className="bg-[#0F1424]/60 border border-gray-800 p-6 rounded-3xl flex flex-col xl:flex-row items-start xl:items-center justify-between gap-4 select-none">
+          <div className="bg-white border border-slate-200 p-6 rounded-3xl shadow-sm flex flex-col xl:flex-row items-start xl:items-center justify-between gap-4 select-none">
             <div className="space-y-1">
-              <h2 className="text-lg md:text-xl font-black text-white flex items-center gap-2">
+              <h2 className="text-lg md:text-xl font-black text-slate-900 flex items-center gap-2">
                 <span className="w-2.5 h-2.5 bg-amber-500 rounded-full animate-ping"></span>
                 <span>{lang === 'ar' ? '🛠️ لوحة تحكم وتلبية العمليات للفني (Technician Control Hub)' : '🛠️ Technician Operations & Control Hub'}</span>
               </h2>
-              <p className="text-xs text-gray-400 font-semibold">
+              <p className="text-xs text-slate-600 font-semibold">
                 {lang === 'ar' 
                   ? 'إدارة حساب الفني، تحديث بياناتك، متابعة الجاهزية والخريطة المباشرة.' 
                   : 'Manage technician profile, update your status, and view radar location.'}
@@ -5695,7 +5851,7 @@ export default function App() {
 
             {/* Active Technician Badge */}
             <div className="flex items-center gap-2 shrink-0">
-              <span className="px-4 py-2.5 bg-amber-500/10 border border-amber-500/30 text-amber-400 rounded-2xl text-xs font-black flex items-center gap-2 shadow-sm">
+              <span className="px-4 py-2.5 bg-amber-50 border border-amber-200 text-amber-800 rounded-2xl text-xs font-black flex items-center gap-2 shadow-sm">
                 <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse"></span>
                 <span>🛠️</span>
                 <span>{lang === 'ar' ? 'بوابة الفني المعتمدة' : 'Official Technician Portal'}</span>
@@ -5704,35 +5860,35 @@ export default function App() {
           </div>
 
           {/* TECHNICIAN ONLINE STATUS BANNER */}
-          <div className={`p-5 rounded-3xl border-2 transition-all shadow-xl select-none flex flex-col md:flex-row items-start md:items-center justify-between gap-4 ${
+          <div className={`p-5 rounded-3xl border-2 transition-all shadow-sm select-none flex flex-col md:flex-row items-start md:items-center justify-between gap-4 ${
             (activeTechDoc?.isOnline ?? false) 
-              ? 'bg-gradient-to-r from-emerald-950/80 via-[#0D1E16] to-[#0A0B10] border-emerald-500/60 shadow-emerald-950/30'
-              : 'bg-gradient-to-r from-amber-950/80 via-[#1C1608] to-[#0A0B10] border-amber-500/60 shadow-amber-950/30'
+              ? 'bg-emerald-50 border-emerald-300'
+              : 'bg-amber-50 border-amber-300'
           }`}>
             <div className="flex items-start gap-3.5">
               <div className={`p-3 rounded-2xl shrink-0 border mt-0.5 ${
                 (activeTechDoc?.isOnline ?? false) 
-                  ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40 animate-pulse'
-                  : 'bg-amber-500/20 text-amber-400 border-amber-500/40'
+                  ? 'bg-emerald-100 text-emerald-700 border-emerald-300 animate-pulse'
+                  : 'bg-amber-100 text-amber-700 border-amber-300'
               }`}>
                 <UserCheck className="w-6 h-6" />
               </div>
               <div className="space-y-1 text-right rtl:text-right ltr:text-left">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <h3 className="text-sm md:text-base font-black text-white">
+                  <h3 className="text-sm md:text-base font-black text-slate-900">
                     {(activeTechDoc?.isOnline ?? false)
                       ? (lang === 'ar' ? 'حساب الفني نشط ومتاح بالشبكة للعمل وتتبع المهمات 🟢' : 'Technician Account Active & Online 🟢')
                       : (lang === 'ar' ? 'وضع الظهور للفني متوقف حالياً (غير متاح) 🔴' : 'Technician Account Offline 🔴')}
                   </h3>
                   <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
-                    (activeTechDoc?.isOnline ?? false) ? 'bg-emerald-500 text-black' : 'bg-amber-500 text-black'
+                    (activeTechDoc?.isOnline ?? false) ? 'bg-emerald-500 text-slate-950' : 'bg-amber-500 text-slate-950'
                   }`}>
                     {(activeTechDoc?.isOnline ?? false) 
                       ? (lang === 'ar' ? 'فني مسجل ونشط 🟢' : 'Registered & Active 🟢')
                       : (lang === 'ar' ? 'وضع التوقف 🔴' : 'Offline Mode 🔴')}
                   </span>
                 </div>
-                <p className="text-xs text-gray-300 font-semibold leading-relaxed">
+                <p className="text-xs text-slate-700 font-semibold leading-relaxed">
                   {(activeTechDoc?.isOnline ?? false)
                     ? (lang === 'ar' ? 'أنت الآن مسجل ومتاح بالشبكة! يتم بث موقعك على الخريطة للزبائن وتلقي طلبات الطوارئ المباشرة.' : 'You are registered & online!')
                     : (lang === 'ar' ? 'اضغط على زر تفعيل وضع الفني أدناه لتصبح متاحاً بالشبكة وتستقبل بلاغات الطوارئ.' : 'Click activate button below to go online.')}
@@ -5743,13 +5899,13 @@ export default function App() {
             <button
               type="button"
               onClick={handleToggleTechMode}
-              className={`px-6 py-3.5 rounded-2xl text-xs md:text-sm font-black transition-all cursor-pointer flex items-center gap-2 shadow-lg shrink-0 w-full md:w-auto justify-center ${
+              className={`px-6 py-3.5 rounded-2xl text-xs md:text-sm font-black transition-all cursor-pointer flex items-center gap-2 shadow-sm shrink-0 w-full md:w-auto justify-center ${
                 (activeTechDoc?.isOnline ?? false)
-                  ? 'bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/40'
-                  : 'bg-emerald-500 hover:bg-emerald-400 text-black font-black shadow-emerald-500/20'
+                  ? 'bg-red-50 hover:bg-red-100 text-red-700 border border-red-200'
+                  : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black'
               }`}
             >
-              <Power className={`w-4 h-4 ${(activeTechDoc?.isOnline ?? false) ? 'text-red-400' : 'text-black'}`} />
+              <Power className={`w-4 h-4 ${(activeTechDoc?.isOnline ?? false) ? 'text-red-600' : 'text-slate-950'}`} />
               <span>
                 {(activeTechDoc?.isOnline ?? false)
                   ? (lang === 'ar' ? 'إيقاف وضع الفني (التحويل لغير متاح) 🔴' : 'Deactivate Tech Mode (Go Offline) 🔴')
@@ -5762,34 +5918,34 @@ export default function App() {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
             
             {/* Left Column: Technician Live Emergency Radar Map */}
-            <div className="lg:col-span-5 bg-[#0F1424] border border-gray-800 p-5 rounded-3xl space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-gray-900 pb-3">
-                <h3 className="text-xs md:text-sm font-black text-white uppercase tracking-wider flex items-center gap-2">
+            <div className="lg:col-span-5 bg-white border border-slate-200 shadow-sm p-5 rounded-3xl space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 pb-3">
+                <h3 className="text-xs md:text-sm font-black text-slate-900 uppercase tracking-wider flex items-center gap-2">
                   <span className="w-2.5 h-2.5 bg-red-500 rounded-full animate-ping"></span>
                   <span>{lang === 'ar' ? 'خريطة موقع الفني المباشرة 🗺️' : 'Live Technician Location Map 🗺️'}</span>
                 </h3>
               </div>
 
               {/* Map Rendering Container */}
-              <div className="relative aspect-square w-full bg-[#050814] border border-gray-900 rounded-2xl overflow-hidden shadow-inner">
+              <div className="relative aspect-square w-full bg-slate-100 border border-slate-200 rounded-2xl overflow-hidden shadow-inner">
                 {!hasValidKey ? (
-                  <div className="absolute inset-0 bg-[#0B0E17] p-5 flex flex-col justify-center items-center text-center space-y-4 font-sans select-none">
-                    <div className="w-12 h-12 rounded-full bg-amber-500/10 flex items-center justify-center text-amber-500 border border-amber-500/20">
+                  <div className="absolute inset-0 bg-slate-50 p-5 flex flex-col justify-center items-center text-center space-y-4 font-sans select-none">
+                    <div className="w-12 h-12 rounded-full bg-amber-50 flex items-center justify-center text-amber-600 border border-amber-200">
                       <AlertTriangle className="w-6 h-6" />
                     </div>
                     <div>
-                      <h4 className="text-xs font-black text-amber-500 uppercase">
+                      <h4 className="text-xs font-black text-amber-700 uppercase">
                         {lang === 'ar' ? 'مفتاح Google Maps مطلوب لتشغيل الخريطة' : 'Google Maps API Key Required'}
                       </h4>
                     </div>
                   </div>
                 ) : isMapAuthFailed ? (
-                  <div className="absolute inset-0 bg-[#0B0E17] p-5 flex flex-col justify-center items-center text-center space-y-4 font-sans select-none">
-                    <div className="w-12 h-12 rounded-full bg-red-500/10 flex items-center justify-center text-red-500 border border-red-500/20">
+                  <div className="absolute inset-0 bg-slate-50 p-5 flex flex-col justify-center items-center text-center space-y-4 font-sans select-none">
+                    <div className="w-12 h-12 rounded-full bg-red-50 flex items-center justify-center text-red-600 border border-red-200">
                       <AlertTriangle className="w-6 h-6" />
                     </div>
                     <div>
-                      <h4 className="text-xs font-black text-red-500 uppercase">
+                      <h4 className="text-xs font-black text-red-700 uppercase">
                         {lang === 'ar' ? 'فشل تحميل خريطة جوجل' : 'Google Maps Auth Error'}
                       </h4>
                     </div>
@@ -5814,38 +5970,38 @@ export default function App() {
               </div>
 
               {/* Status details bottom pin details */}
-              <div className="bg-[#0A0B10] p-4 rounded-xl border border-gray-900/60 flex items-center justify-between text-xs font-semibold select-none">
-                <span className="text-gray-400">
+              <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 flex items-center justify-between text-xs font-semibold select-none">
+                <span className="text-slate-600">
                   {lang === 'ar' ? 'تغطية الموقع المباشر:' : 'Location Coverage:'}
                 </span>
-                <span className="text-amber-400 font-bold font-mono">
+                <span className="text-amber-700 font-bold font-mono">
                   {lang === 'ar' ? 'نشط عبر جميع المحافظات 📡' : 'Active Regionwide 📡'}
                 </span>
               </div>
             </div>
 
             {/* Right Column: Service Provider Control Dashboard & Details */}
-            <div className="lg:col-span-7 bg-[#111827]/60 border border-gray-800 p-6 rounded-3xl space-y-6 flex flex-col justify-between">
+            <div className="lg:col-span-7 bg-white border border-slate-200 shadow-sm p-6 rounded-3xl space-y-6 flex flex-col justify-between">
               
               <div className="space-y-6 text-right">
                 {/* Live Badge Status Header */}
-                <div className="p-4 bg-[#0A0B10]/95 border border-gray-900 rounded-2xl flex flex-col sm:flex-row items-center justify-between gap-4 select-none">
+                <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl flex flex-col sm:flex-row items-center justify-between gap-4 select-none">
                   <div className="flex items-center gap-3">
                     <img 
                       src={activeTechDoc?.avatar || userAvatar || providerAvatar || "https://images.unsplash.com/photo-1540569014015-19a7be504e3a?auto=format&fit=crop&q=80&w=120"} 
                       alt="Technician" 
-                      className="w-12 h-12 rounded-full border border-amber-500/35 object-cover" 
+                      className="w-12 h-12 rounded-full border border-amber-300 object-cover" 
                       referrerPolicy="no-referrer"
                     />
                     <div className="text-right">
-                      <h4 className="text-xs font-black text-white flex items-center gap-1.5">
+                      <h4 className="text-xs font-black text-slate-900 flex items-center gap-1.5">
                         <span>{activeTechDoc?.name || loggedInUserName || providerName || (lang === 'ar' ? 'فني معتمد' : 'Verified Technician')}</span>
-                        <span className="bg-emerald-500/15 text-emerald-400 text-[9px] font-bold px-1.5 py-0.5 rounded flex items-center gap-0.5">
+                        <span className="bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9px] font-bold px-1.5 py-0.5 rounded flex items-center gap-0.5">
                           <Star className="w-2.5 h-2.5 fill-current" />
                           <span>{activeTechDoc?.rating || '5.0'}</span>
                         </span>
                       </h4>
-                      <span className="text-[10px] text-gray-500 font-extrabold block">
+                      <span className="text-[10px] text-slate-500 font-extrabold block">
                         {activeTechDoc?.carModel || providerVehicle || (lang === 'ar' ? 'خدمة معتمدة' : 'Verified Service')} 
                         {activeTechDoc?.plateNumber ? ` (${activeTechDoc.plateNumber})` : providerPlate ? ` (${providerPlate})` : ''}
                       </span>
@@ -5857,14 +6013,14 @@ export default function App() {
                     <button
                       type="button"
                       onClick={handleToggleTechMode}
-                      className={`px-3.5 py-2 rounded-xl text-xs font-black transition-all flex items-center gap-2 cursor-pointer border shadow-lg ${
+                      className={`px-3.5 py-2 rounded-xl text-xs font-black transition-all flex items-center gap-2 cursor-pointer border shadow-sm ${
                         (activeTechDoc?.isOnline ?? false)
-                          ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/30'
-                          : 'bg-red-500/20 text-red-300 border-red-500/40 hover:bg-red-500/30'
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                          : 'bg-red-50 text-red-700 border-red-200 hover:bg-red-100'
                       }`}
                     >
                       <span className={`w-2.5 h-2.5 rounded-full ${
-                        (activeTechDoc?.isOnline ?? false) ? 'bg-emerald-400 animate-pulse' : 'bg-red-500'
+                        (activeTechDoc?.isOnline ?? false) ? 'bg-emerald-500 animate-pulse' : 'bg-red-500'
                       }`}></span>
                       <span>
                         {lang === 'ar' 
@@ -5882,15 +6038,15 @@ export default function App() {
                         setProviderPlate(activeTechDoc?.plateNumber || providerPlate || '');
                         setIsEditingTechProfile(!isEditingTechProfile);
                       }}
-                      className="px-3 py-2 bg-amber-500/10 hover:bg-amber-500 text-amber-400 hover:text-black border border-amber-500/20 rounded-xl text-[11px] font-black transition-all flex items-center gap-1.5 cursor-pointer"
+                      className="px-3 py-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl text-[11px] font-black transition-all flex items-center gap-1.5 cursor-pointer"
                     >
                       <Edit className="w-3.5 h-3.5" />
                       <span>{lang === 'ar' ? 'تعديل التفاصيل' : 'Edit Details'}</span>
                     </button>
 
-                    <div className="text-center sm:text-right rtl:sm:text-right ltr:sm:text-left bg-blue-500/10 border border-blue-500/20 px-3 py-1.5 rounded-xl">
-                      <span className="text-[9px] text-blue-400 font-bold block uppercase">{lang === 'ar' ? 'تموضع المركبة المباشر:' : 'Live Vehicle GPS:'}</span>
-                      <span className="text-[10px] text-white font-extrabold font-mono block">
+                    <div className="text-center sm:text-right rtl:sm:text-right ltr:sm:text-left bg-blue-50 border border-blue-200 px-3 py-1.5 rounded-xl">
+                      <span className="text-[9px] text-blue-700 font-bold block uppercase">{lang === 'ar' ? 'تموضع المركبة المباشر:' : 'Live Vehicle GPS:'}</span>
+                      <span className="text-[10px] text-slate-900 font-extrabold font-mono block">
                         {providerLat ? `Lat: ${providerLat.toFixed(2)}, Lng: ${providerLng?.toFixed(2)}` : (lang === 'ar' ? 'متصل بالـ GPS 📡' : 'Connected to GPS 📡')}
                       </span>
                     </div>
@@ -5918,60 +6074,60 @@ export default function App() {
                         setIsEditingTechProfile(false);
                       }
                     }} 
-                    className="p-4 bg-[#0A0B10] border border-amber-500/30 rounded-2xl space-y-3 animate-fade-in text-right"
+                    className="p-4 bg-slate-50 border border-amber-200 rounded-2xl space-y-3 animate-fade-in text-right"
                   >
-                    <h5 className="text-xs font-black text-amber-400 border-b border-gray-900 pb-2">
+                    <h5 className="text-xs font-black text-amber-800 border-b border-slate-200 pb-2">
                       {lang === 'ar' ? '📝 تعديل تفاصيل الفني وبيانات المركبة:' : '📝 Edit Technician Profile & Vehicle:'}
                     </h5>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                       <div>
-                        <label className="text-[10px] font-extrabold text-gray-400 block mb-1">{lang === 'ar' ? 'اسم الفني:' : 'Technician Name:'}</label>
+                        <label className="text-[10px] font-extrabold text-slate-600 block mb-1">{lang === 'ar' ? 'اسم الفني:' : 'Technician Name:'}</label>
                         <input 
                           type="text" 
                           value={providerName} 
                           onChange={(e) => setProviderName(e.target.value)} 
-                          className="w-full bg-[#111827] border border-gray-800 rounded-xl px-3 py-2 text-white font-semibold outline-none focus:border-amber-500" 
+                          className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-slate-900 font-semibold outline-none focus:border-amber-500" 
                         />
                       </div>
                       <div>
-                        <label className="text-[10px] font-extrabold text-gray-400 block mb-1">{lang === 'ar' ? 'موديل مركبة الخدمة:' : 'Vehicle Model:'}</label>
+                        <label className="text-[10px] font-extrabold text-slate-600 block mb-1">{lang === 'ar' ? 'موديل مركبة الخدمة:' : 'Vehicle Model:'}</label>
                         <input 
                           type="text" 
                           value={providerVehicle} 
                           onChange={(e) => setProviderVehicle(e.target.value)} 
-                          className="w-full bg-[#111827] border border-gray-800 rounded-xl px-3 py-2 text-white font-semibold outline-none focus:border-amber-500" 
+                          className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-slate-900 font-semibold outline-none focus:border-amber-500" 
                         />
                       </div>
                       <div>
-                        <label className="text-[10px] font-extrabold text-gray-400 block mb-1">{lang === 'ar' ? 'رقم اللوحة / الترخيص:' : 'Plate Number:'}</label>
+                        <label className="text-[10px] font-extrabold text-slate-600 block mb-1">{lang === 'ar' ? 'رقم اللوحة / الترخيص:' : 'Plate Number:'}</label>
                         <input 
                           type="text" 
                           value={providerPlate} 
                           onChange={(e) => setProviderPlate(e.target.value)} 
-                          className="w-full bg-[#111827] border border-gray-800 rounded-xl px-3 py-2 text-white font-semibold outline-none focus:border-amber-500" 
+                          className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-slate-900 font-semibold outline-none focus:border-amber-500" 
                         />
                       </div>
                       <div>
-                        <label className="text-[10px] font-extrabold text-gray-400 block mb-1">{lang === 'ar' ? 'رابط الصورة الشخصية:' : 'Avatar URL:'}</label>
+                        <label className="text-[10px] font-extrabold text-slate-600 block mb-1">{lang === 'ar' ? 'رابط الصورة الشخصية:' : 'Avatar URL:'}</label>
                         <input 
                           type="text" 
                           value={providerAvatar} 
                           onChange={(e) => setProviderAvatar(e.target.value)} 
-                          className="w-full bg-[#111827] border border-gray-800 rounded-xl px-3 py-2 text-white font-semibold outline-none focus:border-amber-500" 
+                          className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-slate-900 font-semibold outline-none focus:border-amber-500" 
                         />
                       </div>
                     </div>
-                    <div className="flex justify-end gap-2 pt-2 border-t border-gray-900">
+                    <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
                       <button 
                         type="button" 
                         onClick={() => setIsEditingTechProfile(false)} 
-                        className="px-3 py-1.5 bg-gray-800 hover:bg-gray-700 text-gray-300 font-extrabold text-xs rounded-xl"
+                        className="px-3 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 font-extrabold text-xs rounded-xl"
                       >
                         {lang === 'ar' ? 'إلغاء' : 'Cancel'}
                       </button>
                       <button 
                         type="submit" 
-                        className="px-4 py-1.5 bg-amber-500 hover:bg-amber-400 text-black font-black text-xs rounded-xl shadow-md"
+                        className="px-4 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs rounded-xl shadow-sm"
                       >
                         {lang === 'ar' ? 'حفظ البيانات 💾' : 'Save Details 💾'}
                       </button>
@@ -5984,46 +6140,48 @@ export default function App() {
           </div>
 
           {/* Technician Roadside Emergency Equipment Checklist */}
-          <div className="p-5 bg-[#0F1424] border border-gray-800 rounded-3xl space-y-4 shadow-xl text-right select-none col-span-full">
-            <div className="flex items-center justify-between border-b border-gray-900 pb-3">
-              <h4 className="text-xs font-black text-amber-400 flex items-center gap-2">
-                <Wrench className="w-4 h-4 text-amber-500" />
+          <div className="p-5 bg-white border border-slate-200 rounded-3xl space-y-4 shadow-sm text-right select-none col-span-full">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <h4 className="text-xs font-black text-amber-800 flex items-center gap-2">
+                <Wrench className="w-4 h-4 text-amber-600" />
                 <span>{lang === 'ar' ? '🧰 قائمة تفقد جاهزية معدات الفني للطوارئ:' : '🧰 Technician Roadside Rescue Equipment Checklist:'}</span>
               </h4>
-              <span className="text-[10px] font-mono text-emerald-400 font-bold bg-emerald-500/10 px-2.5 py-0.5 rounded-full border border-emerald-500/20">
+              <span className="text-[10px] font-mono text-emerald-700 font-bold bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200">
                 {lang === 'ar' ? 'جاهزية كاملة 100%' : '100% Ready'}
               </span>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-semibold text-gray-300">
-              <div className="p-2.5 bg-[#05060A] border border-gray-850 rounded-xl flex items-center gap-2">
-                <span className="text-emerald-400 font-bold">✓</span>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-semibold text-slate-700">
+              <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center gap-2">
+                <span className="text-emerald-600 font-bold">✓</span>
                 <span>{lang === 'ar' ? 'كابلات شحن بطارية' : 'Booster Cables'}</span>
               </div>
-              <div className="p-2.5 bg-[#05060A] border border-gray-850 rounded-xl flex items-center gap-2">
-                <span className="text-emerald-400 font-bold">✓</span>
+              <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center gap-2">
+                <span className="text-emerald-600 font-bold">✓</span>
                 <span>{lang === 'ar' ? 'جهاز نفخ إطارات رقمي' : 'Digital Air Compressor'}</span>
               </div>
-              <div className="p-2.5 bg-[#05060A] border border-gray-850 rounded-xl flex items-center gap-2">
-                <span className="text-emerald-400 font-bold">✓</span>
+              <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center gap-2">
+                <span className="text-emerald-600 font-bold">✓</span>
                 <span>{lang === 'ar' ? 'طقم فتح أقفال وسحب' : 'Lockout & Tow Kit'}</span>
               </div>
-              <div className="p-2.5 bg-[#05060A] border border-gray-850 rounded-xl flex items-center gap-2">
-                <span className="text-emerald-400 font-bold">✓</span>
+              <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center gap-2">
+                <span className="text-emerald-600 font-bold">✓</span>
                 <span>{lang === 'ar' ? 'مثلث عاكس وكشاف طوارئ' : 'Safety Triangle & Flashlight'}</span>
               </div>
             </div>
           </div>
 
           {/* Live Public Group Chat section at bottom of Technician Tab */}
-          <div className="pt-8 border-t border-gray-900 col-span-full">
-            <PublicGroupChat 
-              lang={lang} 
-              currentUserRole={userRole || 'technician'}
-              currentUserName={loggedInUserName || activeTechDoc?.name || (lang === 'ar' ? 'فني معتمد' : 'Technician')}
-              currentUserEmail={loggedInUserEmail}
-              currentUserAvatar={providerAvatar || activeTechDoc?.avatar || userAvatar}
-            />
+          <div className="pt-8 border-t border-slate-200 col-span-full">
+            <Suspense fallback={<div className="p-4 text-center text-xs font-bold text-slate-500">جاري التحميل...</div>}>
+              <PublicGroupChat 
+                lang={lang} 
+                currentUserRole={userRole || 'technician'}
+                currentUserName={loggedInUserName || activeTechDoc?.name || (lang === 'ar' ? 'فني معتمد' : 'Technician')}
+                currentUserEmail={loggedInUserEmail}
+                currentUserAvatar={providerAvatar || activeTechDoc?.avatar || userAvatar}
+              />
+            </Suspense>
           </div>
 
         </div>
@@ -6046,9 +6204,12 @@ export default function App() {
                   <p className="text-xs text-slate-500 font-semibold">{lang === 'ar' ? 'فصل وتحكيم المنازعات المالية والودائع المعلقة لحل الخلافات بين العملاء والفنيين.' : 'Arbitrate active disputes, refund clients, or dispatch technician escrow payouts manually.'}</p>
                 </div>
                 <button 
-                  onClick={() => {
+                  onClick={async () => {
+                    try {
+                      await fetch('/api/admin/logout', { method: 'POST', headers: getAdminHeaders() });
+                    } catch {}
+                    clearAdminToken();
                     setIsAdminUnlocked(false);
-                    sessionStorage.removeItem('systro_admin_unlocked');
                     triggerToast(lang === 'ar' ? 'تم إغلاق لوحة الإدارة بنجاح!' : 'Admin Panel locked successfully!', 'info');
                   }}
                   className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-slate-900 text-xs font-black rounded-xl border border-slate-200 transition-all cursor-pointer flex items-center justify-center gap-1.5 self-center sm:self-auto shadow-sm"
@@ -6078,37 +6239,39 @@ export default function App() {
                 </button>
               </div>
 
-              {/* Real-time Domain Connection & Website Trust Panel */}
-              <TrustPortal 
-                lang={lang === 'he' ? 'en' : lang} 
-                triggerToast={triggerToast} 
-                customDomain={customDomain}
-                setCustomDomain={setCustomDomain}
-              />
+              <Suspense fallback={<div className="p-6 text-center text-xs font-bold text-slate-500">جاري التحميل...</div>}>
+                {/* Real-time Domain Connection & Website Trust Panel */}
+                <TrustPortal 
+                  lang={lang === 'he' ? 'en' : lang} 
+                  triggerToast={triggerToast} 
+                  customDomain={customDomain}
+                  setCustomDomain={setCustomDomain}
+                />
 
-              {/* Real-time SMTP Connection & Diagnostics Panel */}
-              <SmtpConfigPanel 
-                lang={lang}
-                status={smtpStatus}
-                onRefresh={fetchSmtpStatus}
-                triggerToast={triggerToast}
-              />
+                {/* Real-time SMTP Connection & Diagnostics Panel */}
+                <SmtpConfigPanel 
+                  lang={lang}
+                  status={smtpStatus}
+                  onRefresh={fetchSmtpStatus}
+                  triggerToast={triggerToast}
+                />
 
-              {/* Real-time WhatsApp Connection & Diagnostics Panel */}
-              <WhatsAppConfigPanel 
-                lang={lang}
-                status={whatsAppStatus}
-                onRefresh={fetchWhatsAppStatus}
-                triggerToast={triggerToast}
-              />
+                {/* Real-time WhatsApp Connection & Diagnostics Panel */}
+                <WhatsAppConfigPanel 
+                  lang={lang}
+                  status={whatsAppStatus}
+                  onRefresh={fetchWhatsAppStatus}
+                  triggerToast={triggerToast}
+                />
 
-              {/* Real-time Twilio SMS Gateway Connection & Diagnostics Panel */}
-              <SmsConfigPanel 
-                lang={lang}
-                status={smsStatus}
-                onRefresh={fetchSmsStatus}
-                triggerToast={triggerToast}
-              />
+                {/* Real-time Twilio SMS Gateway Connection & Diagnostics Panel */}
+                <SmsConfigPanel 
+                  lang={lang}
+                  status={smsStatus}
+                  onRefresh={fetchSmsStatus}
+                  triggerToast={triggerToast}
+                />
+              </Suspense>
 
               {/* Services Management Panel */}
               <div className="p-6 bg-white border border-slate-200 shadow-sm rounded-3xl space-y-6">
@@ -6346,7 +6509,7 @@ export default function App() {
                             </button>
                             <button
                               onClick={() => handleRejectPendingService(srv.id)}
-                              className="px-3 py-1.5 bg-red-500/10 hover:bg-red-500 hover:text-white text-red-400 border border-red-500/20 font-bold text-[10px] rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-1"
+                              className="px-3 py-1.5 bg-red-50 hover:bg-red-600 hover:text-white text-red-700 border border-red-200 font-bold text-[10px] rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-1"
                             >
                               <X className="w-3.5 h-3.5" />
                               <span>{lang === 'ar' ? 'رفض' : 'Reject'}</span>
@@ -6360,20 +6523,20 @@ export default function App() {
             </div>
 
             {/* Website Support Tickets & Complaints Section */}
-            <div className="p-6 bg-[#0F1424] border border-gray-800 rounded-3xl space-y-4">
-              <div className="flex flex-col sm:flex-row items-center justify-between gap-4 border-b border-gray-850 pb-3">
-                <h3 className="text-xs md:text-sm font-black text-white uppercase tracking-wider flex items-center gap-2">
+            <div className="p-6 bg-white border border-slate-200 shadow-sm rounded-3xl space-y-4">
+              <div className="flex flex-col sm:flex-row items-center justify-between gap-4 border-b border-slate-100 pb-3">
+                <h3 className="text-xs md:text-sm font-black text-slate-900 uppercase tracking-wider flex items-center gap-2">
                   <ShieldAlert className="w-5 h-5 text-amber-500" />
                   <span>{lang === 'ar' ? 'بلاغات الأعطال والشكاوى' : 'Support Tickets & Complaints'}</span>
                 </h3>
-                <span className="text-[10px] font-mono text-gray-500 bg-gray-950 px-2 py-0.5 rounded border border-gray-900">
+                <span className="text-[10px] font-mono text-slate-600 bg-slate-100 px-2 py-0.5 rounded border border-slate-200 font-bold">
                   {lang === 'ar' ? `العدد: ${websiteIssues.length}` : `Count: ${websiteIssues.length}`}
                 </span>
               </div>
 
               {websiteIssues.length === 0 ? (
-                <div className="text-center py-12 text-gray-500 flex flex-col items-center justify-center gap-2">
-                  <CheckCircle2 className="w-8 h-8 text-emerald-500/45 animate-pulse" />
+                <div className="text-center py-12 text-slate-500 flex flex-col items-center justify-center gap-2">
+                  <CheckCircle2 className="w-8 h-8 text-emerald-500/60 animate-pulse" />
                   <p className="text-xs font-semibold">
                     {lang === 'ar' ? 'كل شيء يعمل بامتياز! لا توجد شكاوى مسجلة حالياً 🎉' : 'Everything is perfect! No active complaints recorded. 🎉'}
                   </p>
@@ -6381,26 +6544,26 @@ export default function App() {
               ) : (
                 <div className="space-y-4 max-h-[350px] overflow-y-auto pr-1">
                   {websiteIssues.map(issue => (
-                    <div key={issue.id} className="p-4 bg-[#0A0B10] border border-gray-900 rounded-2xl flex flex-col justify-between gap-3 text-right">
+                    <div key={issue.id} className="p-4 bg-slate-50 border border-slate-200 rounded-2xl flex flex-col justify-between gap-3 text-right">
                       <div className="space-y-2">
-                        <div className="flex items-center justify-between border-b border-gray-950 pb-2">
-                          <span className="text-[9px] text-gray-500 font-semibold font-mono">
+                        <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+                          <span className="text-[9px] text-slate-500 font-semibold font-mono">
                             {issue.createdAt?.seconds 
                               ? new Date(issue.createdAt.seconds * 1000).toLocaleString(lang === 'ar' ? 'ar-EG' : 'en-US', { hour12: true, month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) 
                               : (lang === 'ar' ? 'الآن' : 'Now')}
                           </span>
-                          <h4 className="text-xs font-black text-white flex items-center gap-1.5">
+                          <h4 className="text-xs font-black text-slate-900 flex items-center gap-1.5">
                             <span className="w-1.5 h-1.5 bg-red-500 rounded-full animate-ping shrink-0"></span>
                             <span>{issue.name || 'Anonymous'}</span>
                           </h4>
                         </div>
                         
-                        <p className="text-xs text-white font-bold leading-relaxed whitespace-pre-wrap">
+                        <p className="text-xs text-slate-800 font-bold leading-relaxed whitespace-pre-wrap">
                           {issue.issue}
                         </p>
 
                         {(issue.phone && issue.phone !== 'Not Provided') && (
-                          <div className="flex items-center justify-end gap-1 text-[10px] text-amber-400 font-extrabold font-mono" dir="ltr">
+                          <div className="flex items-center justify-end gap-1 text-[10px] text-amber-700 font-extrabold font-mono" dir="ltr">
                             <span>{issue.phone}</span>
                             <Phone className="w-3 h-3 shrink-0" />
                           </div>
@@ -6410,7 +6573,7 @@ export default function App() {
                       <div className="flex items-center justify-end pt-1">
                         <button
                           onClick={() => handleDeleteWebsiteIssue(issue.id)}
-                          className="py-1.5 px-3 bg-red-500/10 hover:bg-red-500 hover:text-white border border-red-500/20 text-red-400 text-[10px] font-extrabold rounded-xl transition-all cursor-pointer flex items-center gap-1"
+                          className="py-1.5 px-3 bg-red-50 hover:bg-red-600 hover:text-white border border-red-200 text-red-700 text-[10px] font-extrabold rounded-xl transition-all cursor-pointer flex items-center gap-1"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                           <span>{lang === 'ar' ? 'حل المشكلة وحذف البلاغ' : 'Resolve & Delete Report'}</span>
@@ -6666,20 +6829,26 @@ export default function App() {
             </div>
           </div>
         ) : (
-          <div className="max-w-md mx-auto my-16 p-8 bg-[#0F1424] border border-gray-800 rounded-3xl shadow-2xl text-center space-y-6 animate-fade-in select-none">
-                        <div className="w-16 h-16 bg-amber-500/10 border border-amber-500/20 text-amber-500 rounded-full flex items-center justify-center mx-auto shadow-lg shadow-amber-500/5">
+          <div className="max-w-md mx-auto my-16 p-8 bg-white border border-slate-200 rounded-3xl shadow-xl text-center space-y-6 animate-fade-in select-none">
+                        <div className="w-16 h-16 bg-amber-50 border border-amber-200 text-amber-600 rounded-full flex items-center justify-center mx-auto shadow-sm">
                           <Lock className="w-7 h-7" />
                         </div>
                         <div className="space-y-2">
-                          <h3 className="text-xl font-black text-white">
-                            {lang === 'ar' ? 'بوابة الإدارة الآمنة' : lang === 'he' ? 'שער ניהול מאובטח' : 'Secure Admin Gateway'}
+                          <h3 className="text-xl font-black text-slate-900">
+                            {adminRequiresSetup
+                              ? (lang === 'ar' ? 'تعيين رمز مرور الإدارة لأول مرة' : lang === 'he' ? 'הגדרת סיסמת מנהל ראשונית' : 'First-Time Admin Passcode Setup')
+                              : (lang === 'ar' ? 'بوابة الإدارة الآمنة' : lang === 'he' ? 'שער ניהול מאובטח' : 'Secure Admin Gateway')}
                           </h3>
-                          <p className="text-xs text-gray-400 font-semibold leading-relaxed">
-                            {lang === 'ar' 
-                              ? 'يرجى إدخال رمز المرور الخاص بالمشرف لإدارة النظام وفصل النزاعات المالية.' 
-                              : lang === 'he'
-                              ? 'נא להזין קוד גישה מנהל כדי לנהל את המערכת ולפתור סכסוכים כספיים.'
-                              : 'Please enter the administrator passcode to manage system resources and handle escrow payouts.'}
+                          <p className="text-xs text-slate-600 font-semibold leading-relaxed">
+                            {adminRequiresSetup
+                              ? (lang === 'ar'
+                                  ? 'يرجى تعيين رمز مرور قوي لا يقل عن 8 أحرف لحماية لوحة الإدارة.'
+                                  : 'Please create a strong administrator passcode (minimum 8 characters) to secure the portal.')
+                              : (lang === 'ar' 
+                                  ? 'يرجى إدخال رمز المرور الخاص بالمشرف لإدارة النظام وفصل النزاعات المالية.' 
+                                  : lang === 'he'
+                                  ? 'נא להזין קוד גישה מנהל כדי לנהל את המערכת ולפתור סכסוכים כספיים.'
+                                  : 'Please enter the administrator passcode to manage system resources and handle escrow payouts.')}
                           </p>
                         </div>
                         <div className="space-y-3">
@@ -6687,18 +6856,37 @@ export default function App() {
                             type="password"
                             value={adminPasswordInput}
                             onChange={(e) => setAdminPasswordInput(e.target.value)}
-                            placeholder={lang === 'ar' ? 'أدخل رمز المرور' : lang === 'he' ? 'הזן קוד גישה' : 'Enter Passcode'}
-                            className="w-full bg-[#050505] border border-gray-850 rounded-xl px-4 py-3 text-sm text-center text-white font-bold focus:outline-none focus:border-amber-500 font-mono tracking-widest text-center"
+                            placeholder={adminRequiresSetup ? (lang === 'ar' ? 'رمز مرور جديد (8+ أحرف)' : 'New passcode (8+ chars)') : (lang === 'ar' ? 'أدخل رمز المرور' : lang === 'he' ? 'הזן קוד גישה' : 'Enter Passcode')}
+                            className="w-full bg-slate-50 border border-slate-300 rounded-xl px-4 py-3 text-sm text-center text-slate-900 font-bold focus:outline-none focus:border-amber-500 font-mono tracking-widest"
                             onKeyDown={(e) => {
-                              if (e.key === 'Enter') handleVerifyAdminCode();
+                              if (e.key === 'Enter' && !adminRequiresSetup) handleVerifyAdminCode();
                             }}
                           />
+                          {adminRequiresSetup && (
+                            <input
+                              type="password"
+                              value={adminSetupConfirmInput}
+                              onChange={(e) => setAdminSetupConfirmInput(e.target.value)}
+                              placeholder={lang === 'ar' ? 'تأكيد رمز المرور' : 'Confirm passcode'}
+                              className="w-full bg-slate-50 border border-slate-300 rounded-xl px-4 py-3 text-sm text-center text-slate-900 font-bold focus:outline-none focus:border-amber-500 font-mono tracking-widest"
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') handleVerifyAdminCode();
+                              }}
+                            />
+                          )}
                           <button 
                             onClick={handleVerifyAdminCode}
-                            className="w-full py-3 bg-gradient-to-r from-yellow-500 to-amber-600 hover:from-yellow-400 hover:to-amber-500 text-black font-black text-sm rounded-xl transition-all shadow-xl shadow-amber-500/10 cursor-pointer flex items-center justify-center gap-2"
+                            disabled={isAdminAuthLoading}
+                            className="w-full py-3 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-black text-sm rounded-xl transition-all shadow-md cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50"
                           >
                             <Lock className="w-4 h-4" />
-                            <span>{lang === 'ar' ? 'تحقق ودخول 🔓' : lang === 'he' ? 'אמת וכנס 🔓' : 'Verify & Enter 🔓'}</span>
+                            <span>
+                              {isAdminAuthLoading
+                                ? (lang === 'ar' ? 'جاري التحقق...' : 'Verifying...')
+                                : adminRequiresSetup
+                                ? (lang === 'ar' ? 'تعيين وفتح لوحة الإدارة 🔐' : 'Set Passcode & Unlock 🔐')
+                                : (lang === 'ar' ? 'تحقق ودخول 🔓' : lang === 'he' ? 'אמת וכנס 🔓' : 'Verify & Enter 🔓')}
+                            </span>
                           </button>
                         </div>
                       </div>
@@ -6707,26 +6895,26 @@ export default function App() {
 
       {/* Suggest Custom Service Modal */}
       {showCustomServiceModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm overflow-y-auto animate-fade-in select-none">
-          <div className="w-full max-w-md bg-[#0F1424] border border-gray-800 p-6 rounded-3xl space-y-6 relative text-right rtl:text-right ltr:text-left">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm overflow-y-auto animate-fade-in select-none">
+          <div className="w-full max-w-md bg-white border border-slate-200 shadow-2xl p-6 rounded-3xl space-y-6 relative text-right rtl:text-right ltr:text-left">
             <button 
               onClick={() => setShowCustomServiceModal(false)}
-              className="absolute top-4 left-4 text-gray-400 hover:text-white text-sm font-bold cursor-pointer"
+              className="absolute top-4 left-4 text-slate-400 hover:text-slate-700 text-sm font-bold cursor-pointer"
             >
               ✕
             </button>
             <div className="space-y-2 text-center">
-              <h3 className="text-lg font-black text-white">
+              <h3 className="text-lg font-black text-slate-900">
                 {lang === 'ar' ? 'اقتراح خدمة مخصصة جديدة' : lang === 'he' ? 'הצע שירות מותאם אישית חדש' : 'Propose New Custom Service'}
               </h3>
-              <p className="text-xs text-gray-400 font-medium">
+              <p className="text-xs text-slate-600 font-medium">
                 {lang === 'ar' ? 'اقترح خدمة مخصصة لتتم مراجعتها ونشرها بالشبكة قريباً!' : lang === 'he' ? 'הצע שירות מותאם אישית שיאושר ויפורסם בקרוב!' : 'Propose a custom service for review and release!'}
               </p>
             </div>
 
             <div className="space-y-4">
               <div className="flex flex-col gap-1.5">
-                <label className="text-[10px] font-bold text-gray-400 uppercase">
+                <label className="text-[10px] font-bold text-slate-600 uppercase">
                   {lang === 'ar' ? 'اسم الخدمة (بالعربية):' : lang === 'he' ? 'שם השירות (ערבית):' : 'Service Name (Arabic):'}
                 </label>
                 <input 
@@ -6735,12 +6923,12 @@ export default function App() {
                   placeholder="مثال: أخصائي فرامل هيدروليك"
                   value={customServiceNameAr}
                   onChange={(e) => setCustomServiceNameAr(e.target.value)}
-                  className="w-full px-4 py-2.5 bg-[#0A0B10] border border-gray-800 focus:border-amber-500 outline-none text-white font-bold text-xs transition-colors"
+                  className="w-full px-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl focus:border-amber-500 outline-none text-slate-900 font-bold text-xs transition-colors"
                 />
               </div>
 
               <div className="flex flex-col gap-1.5">
-                <label className="text-[10px] font-bold text-gray-400 uppercase">
+                <label className="text-[10px] font-bold text-slate-600 uppercase">
                   {lang === 'ar' ? 'اسم الخدمة (بالإنجليزي):' : lang === 'he' ? 'שם השירות (אנגלית):' : 'Service Name (English):'}
                 </label>
                 <input 
@@ -6749,12 +6937,12 @@ export default function App() {
                   placeholder="e.g. Brake & Hydraulic Specialist"
                   value={customServiceNameEn}
                   onChange={(e) => setCustomServiceNameEn(e.target.value)}
-                  className="w-full px-4 py-2.5 bg-[#0A0B10] border border-gray-800 focus:border-amber-500 outline-none text-white font-bold text-xs transition-colors"
+                  className="w-full px-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl focus:border-amber-500 outline-none text-slate-900 font-bold text-xs transition-colors"
                 />
               </div>
 
               <div className="flex flex-col gap-1.5">
-                <label className="text-[10px] font-bold text-gray-400 uppercase">
+                <label className="text-[10px] font-bold text-slate-600 uppercase">
                   {lang === 'ar' ? 'شرح ووصف الخدمة (بالعربية):' : lang === 'he' ? 'תיאור השירות (ערבית):' : 'Description (Arabic):'}
                 </label>
                 <textarea 
@@ -6763,12 +6951,12 @@ export default function App() {
                   placeholder="شرح موجز للخدمة..."
                   value={customServiceDescAr}
                   onChange={(e) => setCustomServiceDescAr(e.target.value)}
-                  className="w-full px-4 py-2.5 bg-[#0A0B10] border border-gray-800 focus:border-amber-500 outline-none text-white font-bold text-xs transition-colors resize-none"
+                  className="w-full px-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl focus:border-amber-500 outline-none text-slate-900 font-bold text-xs transition-colors resize-none"
                 />
               </div>
 
               <div className="flex flex-col gap-1.5">
-                <label className="text-[10px] font-bold text-gray-400 uppercase">
+                <label className="text-[10px] font-bold text-slate-600 uppercase">
                   {lang === 'ar' ? 'السعر الأساسي التقديري (₪):' : lang === 'he' ? 'מחיר בסיס משוער (₪):' : 'Base Price (₪):'}
                 </label>
                 <input 
@@ -6778,7 +6966,7 @@ export default function App() {
                   required
                   value={customServicePrice}
                   onChange={(e) => setCustomServicePrice(cleanInput(e.target.value))}
-                  className="w-full px-4 py-2.5 bg-[#0A0B10] border border-gray-800 focus:border-amber-500 outline-none text-white font-mono text-xs transition-colors"
+                  className="w-full px-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl focus:border-amber-500 outline-none text-slate-900 font-mono text-xs transition-colors"
                 />
               </div>
 
@@ -6827,25 +7015,25 @@ export default function App() {
 
       {/* User Profile Edit Modal */}
       {showProfileModal && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md animate-fade-in select-none">
-          <div className="w-full max-w-md max-h-[85vh] sm:max-h-[88vh] flex flex-col bg-[#0F1424] border border-amber-500/30 rounded-3xl relative text-right rtl:text-right ltr:text-left shadow-2xl overflow-hidden my-auto">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-3 sm:p-4 bg-slate-900/40 backdrop-blur-md animate-fade-in select-none">
+          <div className="w-full max-w-md max-h-[85vh] sm:max-h-[88vh] flex flex-col bg-white border border-amber-200 rounded-3xl relative text-right rtl:text-right ltr:text-left shadow-2xl overflow-hidden my-auto">
             
             {/* Modal Header */}
-            <div className="p-4 sm:p-5 pb-3 border-b border-gray-800/80 relative shrink-0 text-center space-y-1 bg-[#0F1424]">
+            <div className="p-4 sm:p-5 pb-3 border-b border-slate-200 relative shrink-0 text-center space-y-1 bg-white">
               <button 
                 onClick={() => setShowProfileModal(false)}
-                className="absolute top-4 left-4 w-8 h-8 rounded-full bg-gray-800/80 hover:bg-gray-700 text-gray-300 hover:text-white flex items-center justify-center text-sm font-bold cursor-pointer transition-colors z-10"
+                className="absolute top-4 left-4 w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 hover:text-slate-900 flex items-center justify-center text-sm font-bold cursor-pointer transition-colors z-10"
               >
                 ✕
               </button>
 
-              <div className="w-11 h-11 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center mx-auto text-amber-500 shadow-inner">
+              <div className="w-11 h-11 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-center mx-auto text-amber-600 shadow-sm">
                 <User className="w-5 h-5" />
               </div>
-              <h3 className="text-base sm:text-lg font-black text-white">
+              <h3 className="text-base sm:text-lg font-black text-slate-900">
                 {lang === 'ar' ? 'الملف الشخصي والحساب' : lang === 'he' ? 'פרופיל אישי וחשבון' : 'User Profile & Account'}
               </h3>
-              <p className="text-xs text-amber-400 font-bold dir-ltr text-center bg-amber-500/10 py-1 px-3 rounded-full inline-block border border-amber-500/20">
+              <p className="text-xs text-amber-800 font-bold dir-ltr text-center bg-amber-50 py-1 px-3 rounded-full inline-block border border-amber-200">
                 {loggedInUserEmail || sessionStorage.getItem('systro_user_email') || 'user@systro.live'}
               </p>
             </div>
@@ -6853,15 +7041,15 @@ export default function App() {
             {/* Scrollable Modal Body */}
             <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
               {/* Avatar preview & change section */}
-              <div className="flex flex-col items-center gap-3 bg-[#0A0B10] p-3.5 rounded-2xl border border-gray-800">
+              <div className="flex flex-col items-center gap-3 bg-slate-50 p-3.5 rounded-2xl border border-slate-200">
                 <div className="relative group">
                   <img 
                     src={profileAvatarInput || userAvatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&q=80&w=120'} 
                     alt="Profile Avatar" 
-                    className="w-16 h-16 sm:w-20 sm:h-20 rounded-full object-cover border-2 border-amber-500/50 shadow-lg shadow-amber-500/10"
+                    className="w-16 h-16 sm:w-20 sm:h-20 rounded-full object-cover border-2 border-amber-400 shadow-sm"
                     referrerPolicy="no-referrer"
                   />
-                  <label className="absolute bottom-0 right-0 p-1.5 sm:p-2 bg-amber-500 hover:bg-amber-400 text-black rounded-full cursor-pointer shadow-md transition-all active:scale-95" title={lang === 'ar' ? 'تغيير الصورة من الجهاز' : 'Upload photo'}>
+                  <label className="absolute bottom-0 right-0 p-1.5 sm:p-2 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-full cursor-pointer shadow-md transition-all active:scale-95" title={lang === 'ar' ? 'تغيير الصورة من الجهاز' : 'Upload photo'}>
                     <Camera className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                     <input 
                       type="file" 
@@ -6873,7 +7061,7 @@ export default function App() {
                 </div>
 
                 <div className="text-center space-y-1 w-full">
-                  <span className="text-[11px] font-bold text-gray-400">
+                  <span className="text-[11px] font-bold text-slate-600">
                     {lang === 'ar' ? 'اختر صورة شخصية جاهزة:' : lang === 'he' ? 'בחר תמונת פרופיל:' : 'Choose Preset Avatar:'}
                   </span>
                   <div className="flex items-center justify-center gap-2 pt-1">
@@ -6888,7 +7076,7 @@ export default function App() {
                         type="button"
                         onClick={() => setProfileAvatarInput(avUrl)}
                         className={`w-9 h-9 rounded-full overflow-hidden border-2 cursor-pointer transition-all ${
-                          profileAvatarInput === avUrl ? 'border-amber-500 scale-110 shadow-md shadow-amber-500/20' : 'border-gray-800 hover:border-gray-600'
+                          profileAvatarInput === avUrl ? 'border-amber-500 scale-110 shadow-md shadow-amber-500/20' : 'border-slate-300 hover:border-slate-500'
                         }`}
                       >
                         <img src={avUrl} alt={`Avatar ${i}`} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
@@ -6901,7 +7089,7 @@ export default function App() {
               <div className="space-y-3.5">
                 {/* Name Input */}
                 <div className="flex flex-col gap-1.5">
-                  <label className="text-[11px] font-black text-amber-400 uppercase tracking-wide flex items-center gap-1.5">
+                  <label className="text-[11px] font-black text-amber-800 uppercase tracking-wide flex items-center gap-1.5">
                     <User className="w-3.5 h-3.5" />
                     <span>{lang === 'ar' ? 'الاسم بالكامل (أو اسم الشهرة):' : lang === 'he' ? 'שם מלא:' : 'Full Name / Display Name:'}</span>
                   </label>
@@ -6910,13 +7098,13 @@ export default function App() {
                     value={profileNameInput}
                     onChange={(e) => setProfileNameInput(e.target.value)}
                     placeholder={lang === 'ar' ? 'أدخل اسمك هنا' : 'Enter your name'}
-                    className="w-full px-4 py-2.5 sm:py-3 bg-[#0A0B10] border border-gray-800 focus:border-amber-500 rounded-xl outline-none text-white font-bold text-xs transition-colors"
+                    className="w-full px-4 py-2.5 sm:py-3 bg-slate-50 border border-slate-300 focus:border-amber-500 rounded-xl outline-none text-slate-900 font-bold text-xs transition-colors"
                   />
                 </div>
 
                 {/* Phone Input */}
                 <div className="flex flex-col gap-1.5">
-                  <label className="text-[11px] font-black text-amber-400 uppercase tracking-wide flex items-center gap-1.5">
+                  <label className="text-[11px] font-black text-amber-800 uppercase tracking-wide flex items-center gap-1.5">
                     <Phone className="w-3.5 h-3.5" />
                     <span>{lang === 'ar' ? 'رقم الهاتف / واتساب للتواصل:' : lang === 'he' ? 'מספר טלפון / וואטסאפ:' : 'Phone / WhatsApp Number:'}</span>
                   </label>
@@ -6925,13 +7113,13 @@ export default function App() {
                     value={profilePhoneInput}
                     onChange={(e) => setProfilePhoneInput(e.target.value)}
                     placeholder="+972 59-XXX-XXXX"
-                    className="w-full px-4 py-2.5 sm:py-3 bg-[#0A0B10] border border-gray-800 focus:border-amber-500 rounded-xl outline-none text-white font-bold text-xs transition-colors dir-ltr text-left"
+                    className="w-full px-4 py-2.5 sm:py-3 bg-slate-50 border border-slate-300 focus:border-amber-500 rounded-xl outline-none text-slate-900 font-bold text-xs transition-colors dir-ltr text-left"
                   />
                 </div>
 
                 {/* Avatar URL Input */}
                 <div className="flex flex-col gap-1.5">
-                  <label className="text-[11px] font-black text-gray-400 uppercase tracking-wide flex items-center gap-1.5">
+                  <label className="text-[11px] font-black text-slate-600 uppercase tracking-wide flex items-center gap-1.5">
                     <Globe className="w-3.5 h-3.5" />
                     <span>{lang === 'ar' ? 'رابط صورة شخصية (اختياري):' : lang === 'he' ? 'קישור לתמונה (רשות):' : 'Avatar Image URL (Optional):'}</span>
                   </label>
@@ -6940,18 +7128,18 @@ export default function App() {
                     value={profileAvatarInput}
                     onChange={(e) => setProfileAvatarInput(e.target.value)}
                     placeholder="https://..."
-                    className="w-full px-4 py-2 bg-[#0A0B10] border border-gray-800 focus:border-amber-500 rounded-xl outline-none text-gray-300 font-mono text-[11px] transition-colors dir-ltr text-left"
+                    className="w-full px-4 py-2 bg-slate-50 border border-slate-300 focus:border-amber-500 rounded-xl outline-none text-slate-700 font-mono text-[11px] transition-colors dir-ltr text-left"
                   />
                 </div>
               </div>
             </div>
 
             {/* Fixed Footer Buttons - Always visible at bottom of modal */}
-            <div className="p-3.5 sm:p-4 border-t border-gray-800 bg-[#0A0B10] flex items-center gap-2 shrink-0">
+            <div className="p-3.5 sm:p-4 border-t border-slate-200 bg-slate-50 flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={handleSaveProfile}
-                className="flex-1 py-3 px-3.5 bg-amber-500 hover:bg-amber-400 active:scale-95 text-black font-black text-xs sm:text-sm rounded-xl transition-all shadow-lg shadow-amber-500/20 cursor-pointer flex items-center justify-center gap-1.5"
+                className="flex-1 py-3 px-3.5 bg-amber-500 hover:bg-amber-400 active:scale-95 text-slate-950 font-black text-xs sm:text-sm rounded-xl transition-all shadow-md shadow-amber-500/20 cursor-pointer flex items-center justify-center gap-1.5"
               >
                 <span>✓</span>
                 <span>{lang === 'ar' ? 'حفظ التغييرات' : lang === 'he' ? 'שמור שינויים' : 'Save Changes'}</span>
@@ -6963,7 +7151,7 @@ export default function App() {
                   setShowProfileModal(false);
                   handleLogout();
                 }}
-                className="py-3 px-3.5 bg-red-600/20 hover:bg-red-600/30 border border-red-500/30 text-red-400 font-bold text-xs rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 active:scale-95 shrink-0"
+                className="py-3 px-3.5 bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 font-bold text-xs rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 active:scale-95 shrink-0"
                 title={lang === 'ar' ? 'تسجيل الخروج من الحساب' : 'Logout from account'}
               >
                 <LogOut className="w-3.5 h-3.5" />
@@ -6973,7 +7161,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setShowProfileModal(false)}
-                className="px-3 py-3 bg-gray-800 hover:bg-gray-700 active:scale-95 text-gray-300 font-bold text-xs rounded-xl transition-all cursor-pointer shrink-0"
+                className="px-3 py-3 bg-slate-200 hover:bg-slate-300 active:scale-95 text-slate-700 font-bold text-xs rounded-xl transition-all cursor-pointer shrink-0"
               >
                 {lang === 'ar' ? 'إلغاء' : lang === 'he' ? 'ביטול' : 'Cancel'}
               </button>
@@ -6985,19 +7173,19 @@ export default function App() {
 
       {/* Add Record Modal */}
       {showAddRecordModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm overflow-y-auto animate-fade-in select-none">
-          <div className="w-full max-w-md bg-[#0F1424] border border-gray-800 p-6 rounded-3xl space-y-6 relative text-right rtl:text-right ltr:text-left">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm overflow-y-auto animate-fade-in select-none">
+          <div className="w-full max-w-md bg-white border border-slate-200 shadow-2xl p-6 rounded-3xl space-y-6 relative text-right rtl:text-right ltr:text-left">
             <button 
               onClick={() => setShowAddRecordModal(false)}
-              className="absolute top-4 left-4 text-gray-400 hover:text-white text-sm font-bold cursor-pointer"
+              className="absolute top-4 left-4 text-slate-400 hover:text-slate-700 text-sm font-bold cursor-pointer"
             >
               ✕
             </button>
             <div className="space-y-2 text-center">
-              <h3 className="text-lg font-black text-white">
+              <h3 className="text-lg font-black text-slate-900">
                 {lang === 'ar' ? 'إضافة سجل فني جديد' : lang === 'he' ? 'הוסף רשומת טכנאי חדשה' : 'Add New Technician Record'}
               </h3>
-              <p className="text-xs text-gray-400 font-medium">
+              <p className="text-xs text-slate-600 font-medium">
                 {lang === 'ar' 
                   ? `أنت تقوم بالتسجيل لخدمة: ${selectedServiceIdForRecord}` 
                   : lang === 'he'
@@ -7008,31 +7196,31 @@ export default function App() {
 
             <div className="space-y-4">
               <div className="flex flex-col gap-1.5">
-                <label className="text-[10px] font-bold text-gray-400 uppercase">
+                <label className="text-[10px] font-bold text-slate-600 uppercase">
                   {lang === 'ar' ? 'الاسم بالكامل للتقني:' : lang === 'he' ? 'שם מלא של הטכנאי:' : 'Full Name of Technician:'}
                 </label>
                 <input 
                   type="text" 
                   value={adminTechName}
                   onChange={(e) => setAdminTechName(e.target.value)}
-                  className="w-full px-4 py-2.5 bg-[#0A0B10] border border-gray-800 focus:border-amber-500 outline-none text-white font-bold text-xs transition-colors"
+                  className="w-full px-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl focus:border-amber-500 outline-none text-slate-900 font-bold text-xs transition-colors"
                 />
               </div>
 
               <div className="flex flex-col gap-1.5">
-                <label className="text-[10px] font-bold text-gray-400 uppercase">
+                <label className="text-[10px] font-bold text-slate-600 uppercase">
                   {lang === 'ar' ? 'البريد الإلكتروني للتقني:' : lang === 'he' ? 'אימייל של הטכנאי:' : 'Technician Email Address:'}
                 </label>
                 <input 
                   type="email" 
                   value={adminTechEmail}
                   onChange={(e) => setAdminTechEmail(e.target.value)}
-                  className="w-full px-4 py-2.5 bg-[#0A0B10] border border-gray-800 focus:border-amber-500 outline-none text-white font-bold text-xs transition-colors"
+                  className="w-full px-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl focus:border-amber-500 outline-none text-slate-900 font-bold text-xs transition-colors"
                 />
               </div>
 
               <div className="flex flex-col gap-1.5">
-                <label className="text-[10px] font-bold text-gray-400 uppercase">
+                <label className="text-[10px] font-bold text-slate-600 uppercase">
                   {lang === 'ar' ? 'رقم الهاتف:' : lang === 'he' ? 'מספר טלפון:' : 'Phone Number:'}
                 </label>
                 <input 
@@ -7041,12 +7229,12 @@ export default function App() {
                   placeholder="+972 59-XXX-XXXX"
                   value={providerPhone}
                   onChange={(e) => setProviderPhone(e.target.value)}
-                  className="w-full px-4 py-2.5 bg-[#0A0B10] border border-gray-800 focus:border-amber-500 outline-none text-white font-bold text-xs transition-colors"
+                  className="w-full px-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl focus:border-amber-500 outline-none text-slate-900 font-bold text-xs transition-colors"
                 />
               </div>
 
               <div className="flex flex-col gap-1.5">
-                <label className="text-[10px] font-bold text-gray-400 uppercase">
+                <label className="text-[10px] font-bold text-slate-600 uppercase">
                   {lang === 'ar' ? 'نوع وموديل المركبة:' : lang === 'he' ? 'סוג ודגם רכב:' : 'Vehicle Model:'}
                 </label>
                 <input 
@@ -7055,12 +7243,12 @@ export default function App() {
                   placeholder="e.g. Toyota Hilux / GMC"
                   value={providerCarModel}
                   onChange={(e) => setProviderCarModel(e.target.value)}
-                  className="w-full px-4 py-2.5 bg-[#0A0B10] border border-gray-800 focus:border-amber-500 outline-none text-white font-bold text-xs transition-colors"
+                  className="w-full px-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl focus:border-amber-500 outline-none text-slate-900 font-bold text-xs transition-colors"
                 />
               </div>
 
               <div className="flex flex-col gap-1.5">
-                <label className="text-[10px] font-bold text-gray-400 uppercase">
+                <label className="text-[10px] font-bold text-slate-600 uppercase">
                   {lang === 'ar' ? 'رقم لوحة المركبة:' : lang === 'he' ? 'מספר לוחית רישוי:' : 'Vehicle Plate Number:'}
                 </label>
                 <input 
@@ -7069,7 +7257,7 @@ export default function App() {
                   placeholder="X-XXXX-XX"
                   value={providerPlateNumber}
                   onChange={(e) => setProviderPlateNumber(e.target.value)}
-                  className="w-full px-4 py-2.5 bg-[#0A0B10] border border-gray-800 focus:border-amber-500 outline-none text-white font-bold text-xs transition-colors"
+                  className="w-full px-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl focus:border-amber-500 outline-none text-slate-900 font-bold text-xs transition-colors"
                 />
               </div>
 
@@ -7124,18 +7312,18 @@ export default function App() {
       )}
 
       {/* Universal Support & Contact Footer - Adam Atoun Contact Details */}
-      <footer className="w-full border-t border-amber-500/20 bg-[#0A0C14] backdrop-blur-md mt-12 py-10 px-4 pb-28 md:pb-12 text-right rtl:text-right ltr:text-left shadow-2xl">
+      <footer className="w-full border-t border-slate-200 bg-white mt-12 py-10 px-4 pb-28 md:pb-12 text-right rtl:text-right ltr:text-left shadow-sm">
         <div className="max-w-5xl mx-auto flex flex-col items-center justify-center text-center space-y-6">
           
           {/* Header Indicator */}
           <div className="space-y-2 select-none flex flex-col items-center">
-            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 bg-amber-500/15 border border-amber-500/30 rounded-full text-amber-400 text-xs font-black tracking-wide uppercase shadow-sm">
-              <span className="w-2 h-2 bg-amber-400 rounded-full animate-pulse"></span>
+            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 bg-amber-50 border border-amber-200 rounded-full text-amber-800 text-xs font-black tracking-wide uppercase shadow-sm">
+              <span className="w-2 h-2 bg-amber-500 rounded-full animate-pulse"></span>
               <span>
                 {lang === 'ar' ? 'بوابة التواصل والدعم الفني المباشر' : lang === 'he' ? 'שער תמיכה וקשר ישיר' : 'Direct Support & Management'}
               </span>
             </div>
-            <h4 className="text-sm md:text-base font-black text-white max-w-lg leading-relaxed">
+            <h4 className="text-sm md:text-base font-black text-slate-900 max-w-lg leading-relaxed">
               {lang === 'ar' 
                 ? 'لمزيد من الاستفسارات، الشكاوى أو طلب المساعدة التقنية، يمكنك التواصل مباشرة مع الإدارة العامة:' 
                 : lang === 'he' 
@@ -7150,16 +7338,16 @@ export default function App() {
             {/* Phone Card */}
             <a 
               href="tel:+972538316779"
-              className="group p-4 bg-[#121522] border border-amber-500/20 hover:border-amber-400/50 rounded-2xl flex items-center gap-4 transition-all duration-300 hover:shadow-lg hover:shadow-amber-500/10 hover:-translate-y-0.5 text-right rtl:text-right ltr:text-left cursor-pointer"
+              className="group p-4 bg-slate-50 border border-slate-200 hover:border-amber-400 rounded-2xl flex items-center gap-4 transition-all duration-300 hover:shadow-md hover:-translate-y-0.5 text-right rtl:text-right ltr:text-left cursor-pointer"
             >
-              <div className="w-11 h-11 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0 group-hover:scale-110 transition-transform">
+              <div className="w-11 h-11 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-600 shrink-0 group-hover:scale-110 transition-transform">
                 <Phone className="w-5 h-5" />
               </div>
               <div className="min-w-0 flex-1">
-                <span className="text-xs text-amber-300 font-extrabold block uppercase tracking-wider">
+                <span className="text-xs text-amber-800 font-extrabold block uppercase tracking-wider">
                   {lang === 'ar' ? 'الاتصال المباشر بـ آدم' : lang === 'he' ? 'חיוג ישיר לאדם' : 'Direct Call Adam'}
                 </span>
-                <span className="text-sm md:text-base font-black text-white group-hover:text-amber-300 transition-colors font-mono tracking-tight block mt-0.5" dir="ltr">
+                <span className="text-sm md:text-base font-black text-slate-900 group-hover:text-amber-700 transition-colors font-mono tracking-tight block mt-0.5" dir="ltr">
                   +972 53-831-6779
                 </span>
               </div>
@@ -7168,16 +7356,16 @@ export default function App() {
             {/* Email Card */}
             <a 
               href="mailto:adam.atooun@gmail.com"
-              className="group p-4 bg-[#121522] border border-amber-500/20 hover:border-amber-400/50 rounded-2xl flex items-center gap-4 transition-all duration-300 hover:shadow-lg hover:shadow-amber-500/10 hover:-translate-y-0.5 text-right rtl:text-right ltr:text-left cursor-pointer"
+              className="group p-4 bg-slate-50 border border-slate-200 hover:border-amber-400 rounded-2xl flex items-center gap-4 transition-all duration-300 hover:shadow-md hover:-translate-y-0.5 text-right rtl:text-right ltr:text-left cursor-pointer"
             >
-              <div className="w-11 h-11 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0 group-hover:scale-110 transition-transform">
+              <div className="w-11 h-11 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-600 shrink-0 group-hover:scale-110 transition-transform">
                 <Mail className="w-5 h-5" />
               </div>
               <div className="min-w-0 flex-1">
-                <span className="text-xs text-amber-300 font-extrabold block uppercase tracking-wider">
+                <span className="text-xs text-amber-800 font-extrabold block uppercase tracking-wider">
                   {lang === 'ar' ? 'البريد الإلكتروني للإدارة' : lang === 'he' ? 'אימייל ההנהלה' : 'Management Email'}
                 </span>
-                <span className="text-sm md:text-base font-black text-white group-hover:text-amber-300 transition-colors font-mono truncate block mt-0.5">
+                <span className="text-sm md:text-base font-black text-slate-900 group-hover:text-amber-700 transition-colors font-mono truncate block mt-0.5">
                   adam.atooun@gmail.com
                 </span>
               </div>
@@ -7186,12 +7374,12 @@ export default function App() {
           </div>
 
           {/* Copyright Section */}
-          <div className="pt-6 border-t border-gray-800/80 w-full text-center space-y-2 select-none">
-            <div className="inline-block px-5 py-2.5 bg-gradient-to-r from-amber-500/10 via-amber-500/20 to-amber-500/10 border border-amber-500/30 rounded-2xl shadow-inner">
-              <span className="text-xs md:text-sm font-black text-amber-300 block tracking-wide">
+          <div className="pt-6 border-t border-slate-200 w-full text-center space-y-2 select-none">
+            <div className="inline-block px-5 py-2.5 bg-amber-50 border border-amber-200 rounded-2xl shadow-sm">
+              <span className="text-xs md:text-sm font-black text-amber-800 block tracking-wide">
                 {lang === 'ar' ? '© ٢٠٢٦ سيسترو والضمان المالي 🛡️ جميع الحقوق محفوظة.' : lang === 'he' ? '© 2026 סיסטרו והסדר מאובטח 🛡️ כל הזכויות שמורות.' : '© 2026 Systro & Escrow Secure 🛡️ All Rights Reserved.'}
               </span>
-              <span className="text-xs font-black text-white block mt-1">
+              <span className="text-xs font-black text-slate-700 block mt-1">
                 {lang === 'ar' ? `منصة خدمات الطرق والإنقاذ المباشر - الحساب الحالي: ${loggedInUserName || 'حساب مسجل'}` : lang === 'he' ? `פלטפורמת שירותי דרך וחילוץ - חשבון: ${loggedInUserName || 'חשבון רשום'}` : `Roadside Rescue Platform - Account: ${loggedInUserName || 'Registered User'}`}
               </span>
             </div>
@@ -7217,25 +7405,25 @@ export default function App() {
         <div className="fixed inset-0 z-50 overflow-hidden select-none" id="sos-emergency-portal-container">
           {/* Backdrop */}
           <div 
-            className="absolute inset-0 bg-black/60 backdrop-blur-sm transition-opacity duration-300 animate-fade-in"
+            className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm transition-opacity duration-300 animate-fade-in"
             onClick={() => setIsSosPanelOpen(false)}
           />
 
           {/* Drawer container sliding from left */}
-          <div className="absolute top-0 bottom-0 left-0 w-full max-w-[360px] bg-[#0A0B12] border-r border-gray-800 shadow-[20px_0_40px_rgba(0,0,0,0.8)] p-6 flex flex-col justify-between z-50 animate-slide-right text-right rtl:text-right ltr:text-left">
+          <div className="absolute top-0 bottom-0 left-0 w-full max-w-[360px] bg-white border-r border-slate-200 shadow-2xl p-6 flex flex-col justify-between z-50 animate-slide-right text-right rtl:text-right ltr:text-left overflow-y-auto">
             <div className="space-y-6">
               
               {/* Header */}
-              <div className="flex items-center justify-between pb-4 border-b border-gray-800/80">
+              <div className="flex items-center justify-between pb-4 border-b border-slate-200">
                 <div className="flex items-center gap-2.5">
-                  <div className="w-9 h-9 rounded-xl bg-red-600/10 flex items-center justify-center text-red-500 shadow-sm shadow-red-500/5">
+                  <div className="w-9 h-9 rounded-xl bg-red-50 border border-red-200 flex items-center justify-center text-red-600 shadow-sm">
                     <AlertTriangle className="w-5 h-5 animate-pulse" />
                   </div>
                   <div>
-                    <h3 className="text-sm font-black text-white">
+                    <h3 className="text-sm font-black text-slate-900">
                       {lang === 'ar' ? 'بوابة الطوارئ والإنقاذ' : lang === 'he' ? 'מוקד חירום והצלה' : 'Emergency & Rescue Portal'}
                     </h3>
-                    <p className="text-[10px] text-red-400 font-bold tracking-tight">
+                    <p className="text-[10px] text-red-600 font-bold tracking-tight">
                       {lang === 'ar' ? 'اتصال مباشر وسريع بنقرة واحدة' : lang === 'he' ? 'חיוג מהיר בנגיעה אחת' : 'Direct one-tap emergency call'}
                     </p>
                   </div>
@@ -7243,19 +7431,19 @@ export default function App() {
                 
                 <button 
                   onClick={() => setIsSosPanelOpen(false)}
-                  className="w-8 h-8 rounded-lg bg-gray-900 border border-gray-800 flex items-center justify-center text-gray-400 hover:text-white hover:bg-gray-800 cursor-pointer transition-colors"
+                  className="w-8 h-8 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-200 cursor-pointer transition-colors"
                 >
                   <span className="text-sm font-black">✕</span>
                 </button>
               </div>
 
               {/* Info Box */}
-              <div className="p-3 bg-red-500/5 border border-red-500/10 rounded-xl space-y-1">
-                <p className="text-[11px] text-red-400 font-bold flex items-center gap-1.5">
+              <div className="p-3 bg-red-50 border border-red-200 rounded-xl space-y-1">
+                <p className="text-[11px] text-red-700 font-bold flex items-center gap-1.5">
                   <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-ping"></span>
                   {lang === 'ar' ? 'أرقام إنقاذ معتمدة لضمان سلامتك' : lang === 'he' ? 'מוקדי חירום מאושרים לבטיחותך' : 'Certified rescue hotlines for your safety'}
                 </p>
-                <p className="text-[10px] text-gray-400 leading-relaxed font-medium">
+                <p className="text-[10px] text-slate-600 leading-relaxed font-medium">
                   {lang === 'ar' 
                     ? 'في الحالات الطبية أو الحوادث الخطيرة، اتصل فوراً بالأرقام المباشرة أدناه للتواصل مع أقرب طاقم إنقاذ ومسعفين.'
                     : lang === 'he'
@@ -7268,16 +7456,16 @@ export default function App() {
               <div className="space-y-4">
                 
                 {/* Button 1: Israeli Police (and Netivei Israel) */}
-                <div className="p-4 bg-gradient-to-br from-[#111827] to-[#0F1424] border border-gray-800 rounded-2xl hover:border-blue-500/40 transition-all duration-300">
+                <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl hover:border-blue-300 transition-all duration-300">
                   <div className="flex items-center gap-3 mb-3">
-                    <div className="w-10 h-10 rounded-xl bg-blue-500/10 flex items-center justify-center text-blue-400">
+                    <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600">
                       <ShieldAlert className="w-5.5 h-5.5" />
                     </div>
                     <div>
-                      <h4 className="text-xs font-black text-white">
+                      <h4 className="text-xs font-black text-slate-900">
                         {lang === 'ar' ? 'الشرطة الإسرائيلية (100)' : lang === 'he' ? 'משטרת ישראל (100)' : 'Israel Police (100)'}
                       </h4>
-                      <p className="text-[9px] text-gray-400 font-bold">
+                      <p className="text-[9px] text-slate-600 font-bold">
                         {lang === 'ar' ? 'مركز طوارئ العمليات والشرطة' : lang === 'he' ? 'מוקד חירום משטרתי' : 'Police & Dispatch'}
                       </p>
                     </div>
@@ -7292,7 +7480,7 @@ export default function App() {
                     </a>
                     <a 
                       href="tel:2120"
-                      className="py-2 px-3 bg-gray-800 hover:bg-gray-750 text-gray-200 border border-gray-700 font-black text-[11px] rounded-xl flex items-center justify-center gap-1.5 transition-all active:scale-95 text-center cursor-pointer"
+                      className="py-2 px-3 bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 font-black text-[11px] rounded-xl flex items-center justify-center gap-1.5 transition-all active:scale-95 text-center cursor-pointer"
                     >
                       <span>🛣️ {lang === 'ar' ? 'شركة الطرق' : lang === 'he' ? 'נתיבי ישראל' : 'Road Co.'}</span>
                     </a>
@@ -7300,11 +7488,11 @@ export default function App() {
                 </div>
 
                 {/* Button 2: United Hatzalah (איחود הצלה - 1221) */}
-                <div className="p-4 bg-gradient-to-br from-[#111827] to-[#1C120C] border border-orange-500/10 rounded-2xl hover:border-orange-500/40 transition-all duration-300">
+                <div className="p-4 bg-orange-50/50 border border-orange-200 rounded-2xl hover:border-orange-300 transition-all duration-300">
                   <div className="flex items-center justify-between mb-3">
                     <div className="flex items-center gap-3">
                       {/* Custom stylized Orange & White Hatzalah SVG Badge */}
-                      <div className="w-10 h-10 rounded-full bg-[#FF5A00] flex items-center justify-center text-white shadow-md relative overflow-hidden shrink-0 border-2 border-white/20">
+                      <div className="w-10 h-10 rounded-full bg-[#FF5A00] flex items-center justify-center text-white shadow-md relative overflow-hidden shrink-0 border-2 border-white">
                         <svg className="w-6.5 h-6.5" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
                           <circle cx="50" cy="50" r="45" fill="#FF5A00" />
                           <circle cx="50" cy="50" r="35" fill="none" stroke="#FFFFFF" strokeWidth="4" />
@@ -7315,17 +7503,17 @@ export default function App() {
                         </svg>
                       </div>
                       <div>
-                        <h4 className="text-xs font-black text-orange-500">
+                        <h4 className="text-xs font-black text-orange-700">
                           {lang === 'ar' ? 'إيحود هتسالا (1221)' : lang === 'he' ? 'איחוד הצלה (1221)' : 'United Hatzalah (1221)'}
                         </h4>
-                        <p className="text-[9px] text-gray-400 font-bold">
+                        <p className="text-[9px] text-slate-600 font-bold">
                           {lang === 'ar' ? 'الإسعاف والإنقاذ الطبي السريع' : lang === 'he' ? 'מוקד רפואי וסיוע מהיר' : 'Medical First Response'}
                         </p>
                       </div>
                     </div>
                   </div>
 
-                  <p className="text-[10px] text-gray-400 font-medium mb-3 leading-relaxed">
+                  <p className="text-[10px] text-slate-600 font-medium mb-3 leading-relaxed">
                     {lang === 'ar' 
                       ? 'منظمة إنقاذ تطوعية تقدم استجابة طبية فورية للمصابين والمرضى حتى وصول سيارات الإسعاف.'
                       : lang === 'he'
@@ -7342,17 +7530,17 @@ export default function App() {
                 </div>
 
                 {/* Box 1: SOS Floating Toggle Card */}
-                <div className="p-4 bg-gradient-to-br from-[#111827] to-[#1F1924] border border-red-500/20 rounded-2xl hover:border-red-500/40 transition-all duration-300">
+                <div className="p-4 bg-red-50/40 border border-red-200 rounded-2xl hover:border-red-300 transition-all duration-300">
                   <div className="flex items-center justify-between mb-2">
                     <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-xl bg-red-500/10 flex items-center justify-center text-red-500 shrink-0">
+                      <div className="w-10 h-10 rounded-xl bg-red-50 border border-red-200 flex items-center justify-center text-red-600 shrink-0">
                         <AlertTriangle className="w-5.5 h-5.5" />
                       </div>
                       <div>
-                        <h4 className="text-xs font-black text-white">
+                        <h4 className="text-xs font-black text-slate-900">
                           {lang === 'ar' ? 'زر الطوارئ السريع SOS 🚨' : lang === 'he' ? 'לחצן חירום מהיר SOS 🚨' : 'SOS Emergency Button 🚨'}
                         </h4>
-                        <p className="text-[9px] text-gray-400 font-bold leading-relaxed">
+                        <p className="text-[9px] text-slate-600 font-bold leading-relaxed">
                           {lang === 'ar' 
                             ? 'تفعيل زر عائم أحمر بأسفل الشاشة للاتصال بالشرطة وطواقم الإسعاف فوراً.' 
                             : lang === 'he'
@@ -7376,13 +7564,13 @@ export default function App() {
                         !showSosButton ? 'success' : 'info'
                       );
                     }}
-                    className={`w-full py-2.5 mt-2 rounded-xl text-xs font-black flex items-center justify-center gap-2 transition-all cursor-pointer shadow-md ${
+                    className={`w-full py-2.5 mt-2 rounded-xl text-xs font-black flex items-center justify-center gap-2 transition-all cursor-pointer shadow-sm ${
                       showSosButton 
-                        ? 'bg-amber-500 hover:bg-amber-600 text-black shadow-amber-500/20' 
-                        : 'bg-gray-800 hover:bg-gray-750 text-white border border-gray-700'
+                        ? 'bg-amber-500 hover:bg-amber-400 text-slate-950' 
+                        : 'bg-white hover:bg-slate-100 text-slate-800 border border-slate-300'
                     }`}
                   >
-                    <span className={`w-2 h-2 rounded-full ${showSosButton ? 'bg-black animate-pulse' : 'bg-gray-500'}`}></span>
+                    <span className={`w-2 h-2 rounded-full ${showSosButton ? 'bg-slate-950 animate-pulse' : 'bg-slate-400'}`}></span>
                     <span>
                       {lang === 'ar' 
                         ? (showSosButton ? 'زر SOS نشط' : 'إظهار زر SOS') 
@@ -7394,17 +7582,17 @@ export default function App() {
                 </div>
 
                 {/* Box 2: Google Universal Translator Card */}
-                <div className="p-4 bg-gradient-to-br from-[#111827] to-[#0F1E28] border border-blue-500/20 rounded-2xl hover:border-blue-500/40 transition-all duration-300">
+                <div className="p-4 bg-blue-50/40 border border-blue-200 rounded-2xl hover:border-blue-300 transition-all duration-300">
                   <div className="flex items-center justify-between mb-2">
                     <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-xl bg-blue-500/10 flex items-center justify-center text-blue-400 shrink-0">
+                      <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600 shrink-0">
                         <Globe className="w-5.5 h-5.5" />
                       </div>
                       <div>
-                        <h4 className="text-xs font-black text-white">
+                        <h4 className="text-xs font-black text-slate-900">
                           {lang === 'ar' ? 'مترجم جوجل الفوري العالمي 🌐' : lang === 'he' ? 'מתרגם גוגל העולמי 🌐' : 'Google Universal Translator 🌐'}
                         </h4>
-                        <p className="text-[9px] text-gray-400 font-bold leading-relaxed">
+                        <p className="text-[9px] text-slate-600 font-bold leading-relaxed">
                           {lang === 'ar' 
                             ? 'ترجمة الموقع بالكامل فوراً إلى أي لغة في العالم عبر مترجم قوقل التلقائي.' 
                             : lang === 'he'
@@ -7424,9 +7612,9 @@ export default function App() {
                       <span>🌐 {lang === 'ar' ? 'تفعيل الترجمة الفورية لجميع اللغات' : lang === 'he' ? 'הפעל תרגום מיידי לכל השפות' : 'Enable Instant Universal Translator'}</span>
                     </button>
                   ) : (
-                    <div className="flex flex-col items-center gap-2.5 mt-2 border-t border-white/10 pt-3">
+                    <div className="flex flex-col items-center gap-2.5 mt-2 border-t border-slate-200 pt-3">
                       <div className="flex items-center gap-2 w-full justify-center">
-                        <span className="text-[10px] font-black text-gray-400">
+                        <span className="text-[10px] font-black text-slate-600">
                           {lang === 'ar' ? 'اختيار اللغة:' : lang === 'he' ? 'בחירת שפה:' : 'Language Selector:'}
                         </span>
                         <div id="google_translate_element" className="min-h-[42px] flex items-center justify-center py-1"></div>
@@ -7449,7 +7637,7 @@ export default function App() {
                             window.location.reload();
                           }
                         }}
-                        className="text-[10px] text-sky-400 hover:text-sky-300 font-black transition-colors underline cursor-pointer flex items-center gap-1 mt-1"
+                        className="text-[10px] text-sky-600 hover:text-sky-700 font-black transition-colors underline cursor-pointer flex items-center gap-1 mt-1"
                       >
                         <span>🔄 {lang === 'ar' ? 'إعادة الموقع للغة الأصلية' : lang === 'he' ? 'חזור לשפת המקור' : 'Restore Original Language'}</span>
                       </button>
@@ -7458,17 +7646,17 @@ export default function App() {
                 </div>
 
                 {/* Box 3: Systro Security & Software Sentinel Guard Card */}
-                <div className="p-4 bg-gradient-to-br from-[#111827] to-[#122019] border border-emerald-500/20 rounded-2xl hover:border-emerald-500/40 transition-all duration-300">
+                <div className="p-4 bg-emerald-50/40 border border-emerald-200 rounded-2xl hover:border-emerald-300 transition-all duration-300">
                   <div className="flex items-center justify-between mb-2">
                     <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-xl bg-emerald-500/10 flex items-center justify-center text-emerald-400 shrink-0">
+                      <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-600 shrink-0">
                         <ShieldCheck className="w-5.5 h-5.5" />
                       </div>
                       <div>
-                        <h4 className="text-xs font-black text-white">
+                        <h4 className="text-xs font-black text-slate-900">
                           {lang === 'ar' ? 'شركة حماية وتأمين البرمجيات والعناصر 🛡️' : lang === 'he' ? 'חברת אבטחה וסריקת תוכנה 🛡️' : 'Software & Elements Security Guard 🛡️'}
                         </h4>
-                        <p className="text-[9px] text-gray-400 font-bold leading-relaxed">
+                        <p className="text-[9px] text-slate-600 font-bold leading-relaxed">
                           {lang === 'ar' 
                             ? 'خادم حماية داخلي بفحص مستمر لجميع الأكواد، البوابات، والأخطاء، ومعالجة التنبيهات المهملة.' 
                             : lang === 'he'
@@ -7485,7 +7673,7 @@ export default function App() {
                       setIsSentinelOpen(true);
                       setIsSosPanelOpen(false);
                     }}
-                    className="w-full py-2.5 mt-2 bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-black font-black text-xs rounded-xl flex items-center justify-center gap-2 transition-all shadow-md shadow-emerald-500/20 cursor-pointer"
+                    className="w-full py-2.5 mt-2 bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-white font-black text-xs rounded-xl flex items-center justify-center gap-2 transition-all shadow-md shadow-emerald-500/20 cursor-pointer"
                   >
                     <span>🛡️ {lang === 'ar' ? 'فتح لوحة شركة الحماية والماسح البرمجي' : lang === 'he' ? 'פתח לוח אבטחה וסורק תוכנה' : 'Open Security Guard & Code Scanner'}</span>
                   </button>
@@ -7496,11 +7684,11 @@ export default function App() {
             </div>
 
             {/* Footer copyright style */}
-            <div className="pt-4 border-t border-gray-800 text-center space-y-1 mt-auto">
-              <span className="text-[8px] font-mono tracking-widest text-gray-500 block uppercase">
+            <div className="pt-4 border-t border-slate-200 text-center space-y-1 mt-auto">
+              <span className="text-[8px] font-mono tracking-widest text-slate-500 block uppercase">
                 {lang === 'ar' ? 'سيسترو والضمان المالي 🛡️' : lang === 'he' ? 'סיסטרו והסדר נאמנות מאובטח 🛡️' : 'Systro & Escrow Secure 🛡️'}
               </span>
-              <span className="text-[9px] text-gray-500 font-bold block">
+              <span className="text-[9px] text-slate-600 font-bold block">
                 {lang === 'ar' ? 'نسخة الطوارئ المعتمدة' : lang === 'he' ? 'גרסת חירום רשמית ומאושרת' : 'Emergency Certified Suite'}
               </span>
             </div>
@@ -7511,21 +7699,21 @@ export default function App() {
 
       {/* Left Menu Drawer (Opens from the left - عالم سيسترو) */}
       {isLeftMenuOpen && (
-        <div className="fixed inset-0 z-[80] flex justify-start bg-black/80 backdrop-blur-md animate-fade-in select-none">
-          <div className="w-full max-w-xs sm:max-w-sm bg-[#0B0F19] border-r-2 border-amber-400/80 h-full flex flex-col justify-between shadow-2xl p-5 text-right rtl:text-right ltr:text-left overflow-y-auto">
+        <div className="fixed inset-0 z-[80] flex justify-start bg-slate-900/40 backdrop-blur-md animate-fade-in select-none">
+          <div className="w-full max-w-xs sm:max-w-sm bg-white border-r-2 border-amber-300 h-full flex flex-col justify-between shadow-2xl p-5 text-right rtl:text-right ltr:text-left overflow-y-auto">
             
             {/* Header */}
             <div className="space-y-4">
-              <div className="flex items-center justify-between border-b border-gray-800 pb-3">
+              <div className="flex items-center justify-between border-b border-slate-200 pb-3">
                 <button
                   onClick={() => setIsLeftMenuOpen(false)}
-                  className="w-9 h-9 rounded-full bg-slate-800 hover:bg-slate-700 text-amber-400 border border-amber-500/30 flex items-center justify-center text-base font-black cursor-pointer transition-colors shadow-md"
+                  className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 flex items-center justify-center text-base font-black cursor-pointer transition-colors shadow-sm"
                 >
                   ✕
                 </button>
-                <div className="flex items-center gap-2 bg-blue-500/15 px-3 py-1.5 rounded-full border border-blue-500/30">
+                <div className="flex items-center gap-2 bg-sky-50 px-3 py-1.5 rounded-full border border-sky-200">
                   <img src="/icon.svg" alt="Systro Logo" className="w-6 h-6 rounded-lg object-contain shadow-sm" />
-                  <h3 className="text-base font-black text-sky-300 flex items-center gap-1.5">
+                  <h3 className="text-base font-black text-sky-700 flex items-center gap-1.5">
                     <span>{lang === 'ar' ? 'عامة سيسترو' : lang === 'he' ? 'عامة سيسترو' : 'Systro General'}</span>
                   </h3>
                 </div>
@@ -7533,7 +7721,7 @@ export default function App() {
 
               {/* World Menu Quick Links */}
               <div className="space-y-2.5 pt-2">
-                <p className="text-[11px] font-black text-amber-400 uppercase tracking-wider bg-amber-950/60 px-3 py-1.5 rounded-lg border border-amber-500/30">
+                <p className="text-[11px] font-black text-amber-800 uppercase tracking-wider bg-amber-50 px-3 py-1.5 rounded-lg border border-amber-200">
                   {lang === 'ar' ? '🌐 أقسام القائمة الرئيسية:' : '🌐 World Navigation Hub:'}
                 </p>
 
@@ -7544,9 +7732,9 @@ export default function App() {
                     handleInstantForceUpdate();
                     setIsLeftMenuOpen(false);
                   }}
-                  className="w-full p-3.5 bg-gradient-to-r from-emerald-500 to-teal-600 border-2 border-emerald-400 rounded-2xl flex items-center justify-between text-xs font-black text-slate-950 transition-all cursor-pointer shadow-xl hover:scale-[1.01] active:scale-95"
+                  className="w-full p-3.5 bg-gradient-to-r from-emerald-500 to-teal-600 border-2 border-emerald-400 rounded-2xl flex items-center justify-between text-xs font-black text-slate-950 transition-all cursor-pointer shadow-md hover:scale-[1.01] active:scale-95"
                 >
-                  <span className="text-[10px] bg-slate-950 text-emerald-400 px-2.5 py-1 rounded-full font-black">تفرغ الكاش ⚡</span>
+                  <span className="text-[10px] bg-white text-emerald-800 px-2.5 py-1 rounded-full font-black">تفرغ الكاش ⚡</span>
                   <span className="flex items-center gap-2">
                     <span className="text-xs sm:text-sm font-black text-slate-950">تحديث فوري للموقع 🔄</span>
                     <RefreshCw className="w-4.5 h-4.5 text-slate-950 animate-spin-slow" />
@@ -7612,7 +7800,7 @@ export default function App() {
                   }}
                   className="w-full p-3.5 bg-gradient-to-r from-amber-400 to-amber-500 border-2 border-amber-300 rounded-2xl flex items-center justify-between text-xs font-black text-slate-950 transition-all cursor-pointer shadow-lg shadow-amber-500/20 hover:scale-[1.01]"
                 >
-                  <span className="text-[10px] bg-black text-amber-400 px-2.5 py-1 rounded-full font-black border border-amber-400">جديد 🚕</span>
+                  <span className="text-[10px] bg-white text-amber-800 px-2.5 py-1 rounded-full font-black border border-amber-300">جديد 🚕</span>
                   <span className="flex items-center gap-2.5">
                     <span className="text-xs sm:text-sm font-black text-slate-950">بوابة حجز تكسي وسفريات VIP</span>
                     <div className="p-1.5 bg-black/10 rounded-xl text-slate-950">
@@ -7682,18 +7870,18 @@ export default function App() {
                 </p>
                 <a
                   href="tel:+972538316779"
-                  className="w-full py-2.5 bg-slate-950 hover:bg-slate-900 text-amber-400 font-black text-xs rounded-xl flex items-center justify-center gap-2 transition-all block text-center shadow-md border border-amber-400"
+                  className="w-full py-2.5 bg-white hover:bg-amber-50 text-slate-950 font-black text-xs rounded-xl flex items-center justify-center gap-2 transition-all block text-center shadow-sm border border-amber-300"
                   dir="ltr"
                 >
-                  <Phone className="w-4 h-4 text-amber-400" />
+                  <Phone className="w-4 h-4 text-amber-700" />
                   <span>+972 53-831-6779</span>
                 </a>
               </div>
             </div>
 
             {/* Footer inside drawer */}
-            <div className="pt-4 border-t border-gray-800 text-center space-y-1">
-              <span className="text-[10px] text-gray-400 font-extrabold block">
+            <div className="pt-4 border-t border-slate-200 text-center space-y-1">
+              <span className="text-[10px] text-slate-500 font-extrabold block">
                 سيسترو © 2026 - جميع الحقوق محفوظة
               </span>
             </div>
@@ -7703,38 +7891,40 @@ export default function App() {
       )}
 
       {/* Global Security & Software Sentinel Guard Component */}
-      <SecuritySentinel 
-        lang={lang} 
-        triggerToast={triggerToast} 
-        isOpen={isSentinelOpen} 
-        onClose={() => setIsSentinelOpen(false)} 
-      />
+      <Suspense fallback={null}>
+        <SecuritySentinel 
+          lang={lang} 
+          triggerToast={triggerToast} 
+          isOpen={isSentinelOpen} 
+          onClose={() => setIsSentinelOpen(false)} 
+        />
+      </Suspense>
 
       {/* Kicked Out Notice Modal */}
       {kickedOutNotice && (
-        <div className="fixed inset-0 z-[999999] bg-black/90 backdrop-blur-xl flex items-center justify-center p-4 animate-in fade-in duration-200">
-          <div className="bg-[#0A0D14] border-2 border-amber-500/50 rounded-3xl max-w-md w-full p-6 text-right space-y-5 shadow-2xl shadow-amber-950/60 relative overflow-hidden">
-            <div className="flex items-center gap-3 border-b border-gray-800 pb-4">
-              <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0">
-                <ShieldAlert className="w-6 h-6 text-amber-400 animate-bounce" />
+        <div className="fixed inset-0 z-[999999] bg-slate-900/40 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200">
+          <div className="bg-white border-2 border-amber-300 rounded-3xl max-w-md w-full p-6 text-right space-y-5 shadow-2xl relative overflow-hidden">
+            <div className="flex items-center gap-3 border-b border-slate-200 pb-4">
+              <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-center shrink-0">
+                <ShieldAlert className="w-6 h-6 text-amber-600 animate-bounce" />
               </div>
               <div>
-                <h3 className="text-base font-black text-white">
+                <h3 className="text-base font-black text-slate-900">
                   {lang === 'ar' ? '⚠️ تم تسجيل الدخول إلى حسابك من هاتف آخر!' : '⚠️ Account Signed In on Another Device!'}
                 </h3>
-                <p className="text-[11px] font-bold text-amber-400/90 mt-0.5">
+                <p className="text-[11px] font-bold text-amber-700 mt-0.5">
                   {lang === 'ar' ? 'تنبيه أمني وإغلاق تلقائي للجلسة' : 'Security Notice - Session Terminated'}
                 </p>
               </div>
             </div>
 
-            <div className="space-y-3 bg-[#05070C] p-4 rounded-2xl border border-gray-800/80 text-xs font-semibold leading-relaxed text-gray-300">
+            <div className="space-y-3 bg-slate-50 p-4 rounded-2xl border border-slate-200 text-xs font-semibold leading-relaxed text-slate-700">
               <p>
                 {lang === 'ar'
                   ? `تم فتح وتأكيد تسجيل الدخول بحسابك (${kickedOutNotice}) من هاتف أو جهاز آخر.`
                   : `Your account (${kickedOutNotice}) was accessed and signed in from another device.`}
               </p>
-              <p className="text-amber-400 font-bold">
+              <p className="text-amber-700 font-bold">
                 {lang === 'ar'
                   ? 'حفاظاً على سلامة بياناتك ومنع التضارب، تم إنهاء الجلسة على هذا الجهاز تلقائياً.'
                   : 'To protect your data and prevent conflict, the session on this device has been closed.'}
@@ -7750,7 +7940,7 @@ export default function App() {
                 sessionStorage.removeItem('systro_saved_apple_email');
                 sessionStorage.removeItem('systro_saved_apple_name');
               }}
-              className="w-full py-3 px-4 bg-amber-500 hover:bg-amber-400 text-black font-black text-xs rounded-2xl shadow-lg shadow-amber-500/20 transition-all cursor-pointer text-center active:scale-95"
+              className="w-full py-3 px-4 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs rounded-2xl shadow-lg shadow-amber-500/20 transition-all cursor-pointer text-center active:scale-95"
             >
               {lang === 'ar' ? 'حسناً، فهمت 🔒' : 'Understood 🔒'}
             </button>

@@ -10,6 +10,7 @@ import {
   Check,
   Save
 } from 'lucide-react';
+import { getAdminHeaders } from '../utils/authFetch';
 
 interface SmsStatus {
   configured: boolean;
@@ -62,7 +63,7 @@ export default function SmsConfigPanel({
     try {
       const res = await fetch('/api/save-sms-config', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ accountSid, authToken, fromPhone })
       });
       const data = await res.json();
@@ -109,7 +110,7 @@ export default function SmsConfigPanel({
     try {
       const response = await fetch('/api/test-sms', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ testPhone: testPhone.trim() })
       });
 
@@ -269,7 +270,7 @@ export default function SmsConfigPanel({
             <button
               type="submit"
               disabled={isSaving}
-              className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-black rounded-xl text-xs transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              className="w-full py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black rounded-xl text-xs transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 shadow-sm"
             >
               <Save className="w-4 h-4 shrink-0" />
               <span>{isSaving ? (lang === 'ar' ? 'جاري الحفظ...' : 'Saving...') : (lang === 'ar' ? 'حفظ مفاتيح Twilio SMS' : 'Save Twilio SMS Config')}</span>

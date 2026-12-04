@@ -25,8 +25,8 @@ import {
   Lock
 } from 'lucide-react';
 import { APIProvider, Map as GoogleMap, AdvancedMarker, Pin } from '@vis.gl/react-google-maps';
-import { db } from '../firebase';
 import { 
+  db,
   collection, 
   query, 
   where, 
@@ -38,7 +38,8 @@ import {
   getDocs,
   deleteDoc,
   getDoc
-} from 'firebase/firestore';
+} from '../firebase';
+import { getSessionHeaders } from '../utils/authFetch';
 
 // Translate utility helper
 const translations = {
@@ -571,7 +572,7 @@ export default function TaxiTab({
       try {
         await fetch('/api/requests', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: getSessionHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({ request: newTaxiReq })
         });
       } catch (e) {
@@ -673,39 +674,39 @@ export default function TaxiTab({
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-4 md:px-8 py-8 md:py-12 text-white animate-fade-in pb-24" id="taxi-portal-container">
+    <div className="max-w-7xl mx-auto px-4 md:px-8 py-8 md:py-12 text-slate-900 animate-fade-in pb-24" id="taxi-portal-container">
       
       {/* HEADER SECTION WITH BACK BUTTON */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-8">
         <div>
           <button 
             onClick={() => setActiveTab('home')}
-            className="group mb-3 inline-flex items-center gap-2 text-xs font-bold text-amber-500 hover:text-amber-400 bg-amber-500/5 hover:bg-amber-500/10 px-4 py-2 rounded-xl border border-amber-500/20 transition-all cursor-pointer"
+            className="group mb-3 inline-flex items-center gap-2 text-xs font-bold text-amber-800 hover:text-amber-900 bg-amber-50 hover:bg-amber-100 px-4 py-2 rounded-xl border border-amber-200 transition-all cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4 transition-transform group-hover:-translate-x-1" />
             <span>{t.backToHome}</span>
           </button>
-          <h1 className="text-3xl md:text-4xl font-black tracking-tight text-white leading-tight flex items-center gap-3">
-            <span className="p-2.5 bg-yellow-500/10 text-yellow-500 rounded-2xl border border-yellow-500/20">
+          <h1 className="text-3xl md:text-4xl font-black tracking-tight text-slate-900 leading-tight flex items-center gap-3">
+            <span className="p-2.5 bg-amber-50 text-amber-600 rounded-2xl border border-amber-200 shrink-0">
               <Car className="w-7 h-7" />
             </span>
             <span>{t.taxiPortalTitle}</span>
           </h1>
-          <p className="text-gray-400 font-medium text-xs md:text-sm mt-2 max-w-2xl leading-relaxed">
+          <p className="text-slate-600 font-medium text-xs md:text-sm mt-2 max-w-2xl leading-relaxed">
             {t.taxiPortalDesc}
           </p>
         </div>
 
         {/* Brand Shield Badge */}
-        <div className="bg-[#111827]/80 border border-emerald-500/20 p-4 rounded-2xl flex items-center gap-3 shrink-0 self-start md:self-center shadow-lg backdrop-blur-md">
-          <div className="w-10 h-10 rounded-xl bg-emerald-500/10 flex items-center justify-center text-emerald-500 shrink-0">
+        <div className="bg-white border border-emerald-200 p-4 rounded-2xl flex items-center gap-3 shrink-0 self-start md:self-center shadow-sm">
+          <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-600 shrink-0">
             <ShieldCheck className="w-6 h-6" />
           </div>
           <div>
-            <h4 className="text-xs font-black text-white uppercase tracking-wider">
+            <h4 className="text-xs font-black text-slate-900 uppercase tracking-wider">
               {lang === 'ar' ? 'ضمان الدفع الآمن (Escrow)' : lang === 'he' ? 'אבטחת נאמנות (Escrow)' : 'SECURE ESCROW GUARANTEED'}
             </h4>
-            <p className="text-[10px] text-emerald-400 font-semibold mt-0.5">
+            <p className="text-[10px] text-emerald-700 font-semibold mt-0.5">
               {lang === 'ar' ? 'مشوارك مؤمن ومحمي مالياً ١٠٠٪' : lang === 'he' ? 'הנסיעה שלך מבוטחת ומאובטחת ב-100%' : 'Your ride fare is 100% protected'}
             </p>
           </div>
@@ -725,11 +726,11 @@ export default function TaxiTab({
                 initial={{ opacity: 0, y: 15 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -15 }}
-                className="bg-[#111827]/60 border border-gray-800 rounded-3xl p-6 md:p-8 space-y-6 shadow-2xl backdrop-blur-md"
+                className="bg-white border border-slate-200 rounded-3xl p-6 md:p-8 space-y-6 shadow-sm"
               >
                 {/* Popular Quick Locations */}
                 <div className="space-y-3">
-                  <label className="text-xs font-black text-amber-500 uppercase tracking-wider flex items-center gap-2 select-none">
+                  <label className="text-xs font-black text-amber-700 uppercase tracking-wider flex items-center gap-2 select-none">
                     <TrendingUp className="w-3.5 h-3.5" />
                     <span>{t.popularDestinations}</span>
                   </label>
@@ -741,8 +742,8 @@ export default function TaxiTab({
                         onClick={() => handlePickDestination(dest)}
                         className={`text-xs px-3.5 py-2 rounded-xl font-bold transition-all border flex items-center gap-1.5 cursor-pointer ${
                           selectedDestination?.id === dest.id 
-                            ? 'bg-orange-500 text-black border-orange-500 shadow-lg shadow-orange-500/20 scale-105' 
-                            : 'bg-orange-500/10 text-orange-400 border-orange-500/20 hover:bg-orange-500/20 hover:text-orange-300'
+                            ? 'bg-amber-500 text-slate-950 border-amber-500 shadow-sm scale-105' 
+                            : 'bg-orange-50 text-orange-800 border-orange-200 hover:bg-orange-100'
                         }`}
                       >
                         <span>📍</span>
@@ -756,8 +757,8 @@ export default function TaxiTab({
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {/* Pickup */}
                   <div className="space-y-1.5">
-                    <label className="text-xs font-black text-gray-300 select-none flex items-center gap-1.5">
-                      <MapPin className="w-3.5 h-3.5 text-emerald-500" />
+                    <label className="text-xs font-black text-slate-700 select-none flex items-center gap-1.5">
+                      <MapPin className="w-3.5 h-3.5 text-emerald-600" />
                       <span>{t.pickupLoc}</span>
                     </label>
                     <div className="relative">
@@ -766,15 +767,15 @@ export default function TaxiTab({
                         value={pickupInput}
                         onChange={(e) => setPickupInput(e.target.value)}
                         placeholder={t.selectPickup}
-                        className="w-full h-12 bg-gray-950/80 border border-gray-800 rounded-xl px-4 text-xs font-bold text-white placeholder-gray-500 focus:outline-none focus:border-emerald-500 transition-all focus:ring-1 focus:ring-emerald-500/30"
+                        className="w-full h-12 bg-slate-50 border border-slate-300 rounded-xl px-4 text-xs font-bold text-slate-900 placeholder-slate-400 focus:outline-none focus:border-emerald-500 transition-all focus:ring-1 focus:ring-emerald-500/30"
                       />
                     </div>
                   </div>
 
                   {/* Dropoff */}
                   <div className="space-y-1.5">
-                    <label className="text-xs font-black text-gray-300 select-none flex items-center gap-1.5">
-                      <Navigation className="w-3.5 h-3.5 text-red-500" />
+                    <label className="text-xs font-black text-slate-700 select-none flex items-center gap-1.5">
+                      <Navigation className="w-3.5 h-3.5 text-red-600" />
                       <span>{t.dropoffLoc}</span>
                     </label>
                     <div className="relative">
@@ -783,7 +784,7 @@ export default function TaxiTab({
                         value={dropoffInput}
                         onChange={(e) => setDropoffInput(e.target.value)}
                         placeholder={t.selectDropoff}
-                        className="w-full h-12 bg-gray-950/80 border border-gray-800 rounded-xl px-4 text-xs font-bold text-white placeholder-gray-500 focus:outline-none focus:border-red-500 transition-all focus:ring-1 focus:ring-red-500/30"
+                        className="w-full h-12 bg-slate-50 border border-slate-300 rounded-xl px-4 text-xs font-bold text-slate-900 placeholder-slate-400 focus:outline-none focus:border-red-500 transition-all focus:ring-1 focus:ring-red-500/30"
                       />
                     </div>
                   </div>
@@ -791,7 +792,7 @@ export default function TaxiTab({
 
                 {/* Vehicle Selection with interactive pricing card style */}
                 <div className="space-y-3">
-                  <label className="text-xs font-black text-amber-500 uppercase tracking-wider flex items-center gap-2 select-none">
+                  <label className="text-xs font-black text-amber-700 uppercase tracking-wider flex items-center gap-2 select-none">
                     <Sliders className="w-3.5 h-3.5" />
                     <span>{t.selectCarType}</span>
                   </label>
@@ -802,15 +803,15 @@ export default function TaxiTab({
                       onClick={() => setSelectedCarCategory('standard')}
                       className={`p-3.5 rounded-2xl border text-center transition-all cursor-pointer select-none relative ${
                         selectedCarCategory === 'standard' 
-                          ? 'bg-orange-500/10 border-orange-500 text-white shadow-lg' 
-                          : 'bg-orange-500/5 border-orange-500/10 text-gray-400 hover:border-orange-500/25 hover:text-gray-300'
+                          ? 'bg-amber-50 border-amber-500 text-slate-900 shadow-sm' 
+                          : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-amber-300 hover:bg-amber-50/40'
                       }`}
                     >
                       <span className="text-2xl block mb-1">🚕</span>
                       <h4 className="text-xs font-black">{lang === 'ar' ? 'تكسي اقتصادي' : lang === 'he' ? 'מונית רגילה' : 'Standard Taxi'}</h4>
-                      <p className="text-[10px] text-gray-500 mt-1 font-bold">Base Fare</p>
+                      <p className="text-[10px] text-slate-500 mt-1 font-bold">Base Fare</p>
                       {selectedCarCategory === 'standard' && (
-                        <span className="absolute top-2 right-2 w-4 h-4 bg-orange-500 rounded-full flex items-center justify-center text-black text-[9px] font-bold">✓</span>
+                        <span className="absolute top-2 right-2 w-4 h-4 bg-amber-500 rounded-full flex items-center justify-center text-slate-950 text-[9px] font-bold">✓</span>
                       )}
                     </div>
 
@@ -819,15 +820,15 @@ export default function TaxiTab({
                       onClick={() => setSelectedCarCategory('comfort')}
                       className={`p-3.5 rounded-2xl border text-center transition-all cursor-pointer select-none relative ${
                         selectedCarCategory === 'comfort' 
-                          ? 'bg-orange-500/10 border-orange-500 text-white shadow-lg' 
-                          : 'bg-orange-500/5 border-orange-500/10 text-gray-400 hover:border-orange-500/25 hover:text-gray-300'
+                          ? 'bg-amber-50 border-amber-500 text-slate-900 shadow-sm' 
+                          : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-amber-300 hover:bg-amber-50/40'
                       }`}
                     >
                       <span className="text-2xl block mb-1">🚗</span>
                       <h4 className="text-xs font-black">{lang === 'ar' ? 'سيدان مكيفة' : lang === 'he' ? 'רכב קומפורט' : 'Comfort / Sedan'}</h4>
-                      <p className="text-[10px] text-gray-500 mt-1 font-bold">x1.4 rate</p>
+                      <p className="text-[10px] text-slate-500 mt-1 font-bold">x1.4 rate</p>
                       {selectedCarCategory === 'comfort' && (
-                        <span className="absolute top-2 right-2 w-4 h-4 bg-orange-500 rounded-full flex items-center justify-center text-black text-[9px] font-bold">✓</span>
+                        <span className="absolute top-2 right-2 w-4 h-4 bg-amber-500 rounded-full flex items-center justify-center text-slate-950 text-[9px] font-bold">✓</span>
                       )}
                     </div>
 
@@ -836,15 +837,15 @@ export default function TaxiTab({
                       onClick={() => setSelectedCarCategory('van')}
                       className={`p-3.5 rounded-2xl border text-center transition-all cursor-pointer select-none relative ${
                         selectedCarCategory === 'van' 
-                          ? 'bg-orange-500/10 border-orange-500 text-white shadow-lg' 
-                          : 'bg-orange-500/5 border-orange-500/10 text-gray-400 hover:border-orange-500/25 hover:text-gray-300'
+                          ? 'bg-amber-50 border-amber-500 text-slate-900 shadow-sm' 
+                          : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-amber-300 hover:bg-amber-50/40'
                       }`}
                     >
                       <span className="text-2xl block mb-1">🚙</span>
                       <h4 className="text-xs font-black">{lang === 'ar' ? 'عائلية / فان' : lang === 'he' ? 'מונית גדולה' : 'Large Van'}</h4>
-                      <p className="text-[10px] text-gray-500 mt-1 font-bold">x1.8 rate</p>
+                      <p className="text-[10px] text-slate-500 mt-1 font-bold">x1.8 rate</p>
                       {selectedCarCategory === 'van' && (
-                        <span className="absolute top-2 right-2 w-4 h-4 bg-orange-500 rounded-full flex items-center justify-center text-black text-[9px] font-bold">✓</span>
+                        <span className="absolute top-2 right-2 w-4 h-4 bg-amber-500 rounded-full flex items-center justify-center text-slate-950 text-[9px] font-bold">✓</span>
                       )}
                     </div>
 
@@ -853,15 +854,15 @@ export default function TaxiTab({
                       onClick={() => setSelectedCarCategory('vip')}
                       className={`p-3.5 rounded-2xl border text-center transition-all cursor-pointer select-none relative ${
                         selectedCarCategory === 'vip' 
-                          ? 'bg-orange-500/10 border-orange-500 text-white shadow-lg' 
-                          : 'bg-orange-500/5 border-orange-500/10 text-gray-400 hover:border-orange-500/25 hover:text-gray-300'
+                          ? 'bg-amber-50 border-amber-500 text-slate-900 shadow-sm' 
+                          : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-amber-300 hover:bg-amber-50/40'
                       }`}
                     >
                       <span className="text-2xl block mb-1">✨</span>
                       <h4 className="text-xs font-black">{lang === 'ar' ? 'لكزس / VIP' : lang === 'he' ? 'נסיעת מנהלים' : 'Executive VIP'}</h4>
-                      <p className="text-[10px] text-gray-500 mt-1 font-bold">x2.5 rate</p>
+                      <p className="text-[10px] text-slate-500 mt-1 font-bold">x2.5 rate</p>
                       {selectedCarCategory === 'vip' && (
-                        <span className="absolute top-2 right-2 w-4 h-4 bg-orange-500 rounded-full flex items-center justify-center text-black text-[9px] font-bold">✓</span>
+                        <span className="absolute top-2 right-2 w-4 h-4 bg-amber-500 rounded-full flex items-center justify-center text-slate-950 text-[9px] font-bold">✓</span>
                       )}
                     </div>
 
@@ -869,25 +870,25 @@ export default function TaxiTab({
                 </div>
 
                 {/* Travel Customization options */}
-                <div className="space-y-3 bg-[#0A0B10]/40 p-4 rounded-2xl border border-gray-850/60">
-                  <h4 className="text-xs font-black text-gray-300 uppercase tracking-wide">{t.rideOptions}</h4>
+                <div className="space-y-3 bg-slate-50 p-4 rounded-2xl border border-slate-200">
+                  <h4 className="text-xs font-black text-slate-700 uppercase tracking-wide">{t.rideOptions}</h4>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                     {/* Luggage Input */}
                     <div className="flex items-center justify-between sm:justify-start gap-3">
-                      <span className="text-xs font-bold text-gray-400">{t.luggageCount}</span>
+                      <span className="text-xs font-bold text-slate-600">{t.luggageCount}</span>
                       <div className="flex items-center gap-2">
                         <button 
                           type="button"
                           onClick={() => setLuggage(prev => Math.max(0, prev - 1))}
-                          className="w-7 h-7 bg-orange-500/10 border border-orange-500/20 rounded-lg font-black text-xs hover:bg-orange-500/20 text-orange-400 hover:text-orange-300 flex items-center justify-center cursor-pointer select-none"
+                          className="w-7 h-7 bg-amber-50 border border-amber-200 rounded-lg font-black text-xs hover:bg-amber-100 text-amber-800 flex items-center justify-center cursor-pointer select-none"
                         >
                           -
                         </button>
-                        <span className="text-xs font-black w-4 text-center">{luggage}</span>
+                        <span className="text-xs font-black w-4 text-center text-slate-900">{luggage}</span>
                         <button 
                           type="button"
                           onClick={() => setLuggage(prev => Math.min(5, prev + 1))}
-                          className="w-7 h-7 bg-orange-500/10 border border-orange-500/20 rounded-lg font-black text-xs hover:bg-orange-500/20 text-orange-400 hover:text-orange-300 flex items-center justify-center cursor-pointer select-none"
+                          className="w-7 h-7 bg-amber-50 border border-amber-200 rounded-lg font-black text-xs hover:bg-amber-100 text-amber-800 flex items-center justify-center cursor-pointer select-none"
                         >
                           +
                         </button>
@@ -902,7 +903,7 @@ export default function TaxiTab({
                         onChange={(e) => setIsPetFriendly(e.target.checked)}
                         className="w-4 h-4 accent-amber-500 rounded cursor-pointer"
                       />
-                      <span className="text-xs font-bold text-gray-400">{t.petFriendly}</span>
+                      <span className="text-xs font-bold text-slate-600">{t.petFriendly}</span>
                     </label>
 
                     {/* Silent Ride */}
@@ -913,29 +914,29 @@ export default function TaxiTab({
                         onChange={(e) => setIsSilentRide(e.target.checked)}
                         className="w-4 h-4 accent-amber-500 rounded cursor-pointer"
                       />
-                      <span className="text-xs font-bold text-gray-400">{t.silentRide}</span>
+                      <span className="text-xs font-bold text-slate-600">{t.silentRide}</span>
                     </label>
                   </div>
                 </div>
 
                 {/* Estimate summary and Action button */}
-                <div className="pt-4 border-t border-gray-850 flex flex-col sm:flex-row items-center justify-between gap-4">
+                <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-4">
                   <div className="flex items-center gap-3">
-                    <div className="w-11 h-11 bg-amber-500/10 rounded-xl flex items-center justify-center text-amber-500 shrink-0 border border-amber-500/20">
+                    <div className="w-11 h-11 bg-amber-50 rounded-xl flex items-center justify-center text-amber-600 shrink-0 border border-amber-200">
                       <CreditCard className="w-5.5 h-5.5" />
                     </div>
                     <div>
-                      <h4 className="text-xs font-bold text-gray-400 uppercase tracking-wider">{t.fare}</h4>
+                      <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider">{t.fare}</h4>
                       <div className="flex items-baseline gap-1.5 text-right rtl:text-right ltr:text-left">
-                        <span className="text-2xl font-black text-white">{getCalculatedFare()} ₪</span>
-                        <span className="text-[10px] text-gray-500 font-bold">({t.eta}: {getTripEstimates().duration})</span>
+                        <span className="text-2xl font-black text-slate-900">{getCalculatedFare()} ₪</span>
+                        <span className="text-[10px] text-slate-500 font-bold">({t.eta}: {getTripEstimates().duration})</span>
                       </div>
                     </div>
                   </div>
 
                   <button
                     onClick={startSimulation}
-                    className="w-full sm:w-auto px-8 h-14 bg-gradient-to-r from-yellow-500 to-amber-600 hover:from-yellow-400 hover:to-amber-500 text-black font-black text-sm rounded-xl shadow-xl shadow-amber-500/10 hover:scale-[1.03] transition-all flex items-center justify-center gap-2.5 cursor-pointer"
+                    className="w-full sm:w-auto px-8 h-14 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-black text-sm rounded-xl shadow-md hover:scale-[1.02] transition-all flex items-center justify-center gap-2.5 cursor-pointer"
                   >
                     <ShieldCheck className="w-5 h-5 shrink-0" />
                     <span>{t.bookNow}</span>
@@ -954,27 +955,27 @@ export default function TaxiTab({
               >
                 {/* Radar ripple waves (If no bids yet) */}
                 {bids.length === 0 ? (
-                  <div className="bg-[#111827]/60 border border-gray-850 rounded-3xl p-8 md:p-12 text-center flex flex-col items-center justify-center min-h-[420px] shadow-2xl backdrop-blur-md">
+                  <div className="bg-white border border-slate-200 rounded-3xl p-8 md:p-12 text-center flex flex-col items-center justify-center min-h-[420px] shadow-sm">
                     <div className="relative w-32 h-32 mb-8 flex items-center justify-center">
-                      <span className="absolute inset-0 rounded-full bg-amber-500/5 animate-ping duration-1000"></span>
-                      <span className="absolute inset-4 rounded-full bg-amber-500/10 animate-ping duration-1000 delay-200"></span>
-                      <span className="absolute inset-8 rounded-full bg-amber-500/15 animate-ping duration-1000 delay-500"></span>
-                      <div className="relative w-16 h-16 rounded-2xl bg-amber-500 text-black flex items-center justify-center shadow-2xl shadow-amber-500/30">
+                      <span className="absolute inset-0 rounded-full bg-amber-500/10 animate-ping duration-1000"></span>
+                      <span className="absolute inset-4 rounded-full bg-amber-500/15 animate-ping duration-1000 delay-200"></span>
+                      <span className="absolute inset-8 rounded-full bg-amber-500/20 animate-ping duration-1000 delay-500"></span>
+                      <div className="relative w-16 h-16 rounded-2xl bg-amber-500 text-slate-950 flex items-center justify-center shadow-lg">
                         <Search className="w-8 h-8 animate-pulse" />
                       </div>
                     </div>
 
-                    <h2 className="text-xl md:text-2xl font-black text-white">{t.searchingDriver}</h2>
-                    <p className="text-gray-400 font-medium text-xs md:text-sm max-w-md mt-2 leading-relaxed">
+                    <h2 className="text-xl md:text-2xl font-black text-slate-900">{t.searchingDriver}</h2>
+                    <p className="text-slate-600 font-medium text-xs md:text-sm max-w-md mt-2 leading-relaxed">
                       {t.searchingSubtitle}
                     </p>
 
-                    <div className="mt-8 bg-gray-950/60 p-4 rounded-2xl border border-gray-900 max-w-sm w-full text-right rtl:text-right ltr:text-left space-y-2">
-                      <div className="flex items-center gap-2 text-xs text-gray-300">
+                    <div className="mt-8 bg-slate-50 p-4 rounded-2xl border border-slate-200 max-w-sm w-full text-right rtl:text-right ltr:text-left space-y-2">
+                      <div className="flex items-center gap-2 text-xs text-slate-800">
                         <span className="w-2.5 h-2.5 bg-emerald-500 rounded-full shrink-0"></span>
                         <span className="font-bold truncate">{pickupInput}</span>
                       </div>
-                      <div className="flex items-center gap-2 text-xs text-gray-300 border-t border-gray-900/40 pt-2">
+                      <div className="flex items-center gap-2 text-xs text-slate-800 border-t border-slate-200 pt-2">
                         <span className="w-2.5 h-2.5 bg-red-500 rounded-full shrink-0"></span>
                         <span className="font-bold truncate">{dropoffInput}</span>
                       </div>
@@ -982,26 +983,26 @@ export default function TaxiTab({
 
                     <button
                       onClick={handleCancelOrder}
-                      className="mt-8 px-6 py-2.5 rounded-xl border border-orange-500/20 bg-orange-500/5 text-xs font-bold text-orange-400 hover:bg-orange-500/10 hover:text-orange-300 transition-all cursor-pointer"
+                      className="mt-8 px-6 py-2.5 rounded-xl border border-orange-200 bg-orange-50 text-xs font-bold text-orange-700 hover:bg-orange-100 transition-all cursor-pointer"
                     >
                       {t.cancelOrder}
                     </button>
                   </div>
                 ) : (
-                  <div className="bg-[#111827]/60 border border-gray-850 rounded-3xl p-6 md:p-8 shadow-2xl backdrop-blur-md">
-                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6 pb-6 border-b border-gray-850 text-right rtl:text-right ltr:text-left">
+                  <div className="bg-white border border-slate-200 rounded-3xl p-6 md:p-8 shadow-sm">
+                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6 pb-6 border-b border-slate-200 text-right rtl:text-right ltr:text-left">
                       <div>
-                        <h2 className="text-lg md:text-xl font-black text-white flex items-center gap-2 justify-start">
+                        <h2 className="text-lg md:text-xl font-black text-slate-900 flex items-center gap-2 justify-start">
                           <span className="text-amber-500 animate-pulse">●</span>
                           <span>{lang === 'ar' ? 'العروض المستلمة من الكباتن المتاحة 🚖' : 'Bids Received from Available Captains 🚖'}</span>
                         </h2>
-                        <p className="text-xs text-gray-400 font-bold mt-1">
+                        <p className="text-xs text-slate-600 font-bold mt-1">
                           {lang === 'ar' ? 'اختر العرض المناسب لك لبدء رحلتك الآمنة بنظام الضمان المالي' : 'Select your preferred offer to begin your safe trip protected by escrow'}
                         </p>
                       </div>
                       <button
                         onClick={handleCancelOrder}
-                        className="px-4 py-2 rounded-xl bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 text-xs font-black text-red-400 transition-all cursor-pointer shrink-0"
+                        className="px-4 py-2 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 text-xs font-black text-red-700 transition-all cursor-pointer shrink-0"
                       >
                         {t.cancelOrder}
                       </button>
@@ -1010,9 +1011,9 @@ export default function TaxiTab({
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       {bids.map((bid) => {
                         return (
-                          <div key={bid.id} className="bg-gray-950/60 border border-gray-900 hover:border-amber-500/40 rounded-2xl p-5 flex flex-col justify-between gap-4 transition-all">
+                          <div key={bid.id} className="bg-slate-50 border border-slate-200 hover:border-amber-400 rounded-2xl p-5 flex flex-col justify-between gap-4 transition-all">
                             <div className="flex items-start gap-3">
-                              <div className="w-12 h-12 rounded-xl bg-gray-900 overflow-hidden border border-gray-800 flex items-center justify-center shrink-0">
+                              <div className="w-12 h-12 rounded-xl bg-white overflow-hidden border border-slate-200 flex items-center justify-center shrink-0">
                                 <img 
                                   src={bid.avatar || "https://images.unsplash.com/photo-1540569014015-19a7be504e3a?auto=format&fit=crop&q=80&w=120"} 
                                   alt="Driver avatar" 
@@ -1022,28 +1023,28 @@ export default function TaxiTab({
                               </div>
                               <div className="space-y-1 min-w-0 flex-1 text-right">
                                 <div className="flex items-center justify-between gap-2">
-                                  <h4 className="text-sm font-black text-white truncate">{bid.technicianArName || bid.technicianName}</h4>
-                                  <span className="text-[10px] text-amber-500 font-extrabold flex items-center gap-0.5">
+                                  <h4 className="text-sm font-black text-slate-900 truncate">{bid.technicianArName || bid.technicianName}</h4>
+                                  <span className="text-[10px] text-amber-700 font-extrabold flex items-center gap-0.5">
                                     ★ {bid.rating || 4.9}
                                   </span>
                                 </div>
-                                <p className="text-[11px] text-gray-400 font-medium truncate">
+                                <p className="text-[11px] text-slate-600 font-medium truncate">
                                   🚙 {bid.carModel || 'Skoda Octavia'}
                                 </p>
-                                <span className="text-[9px] bg-gray-900 border border-gray-800 px-1.5 py-0.5 rounded text-gray-400 font-bold block w-max">
+                                <span className="text-[9px] bg-white border border-slate-200 px-1.5 py-0.5 rounded text-slate-600 font-bold block w-max">
                                   {bid.plateNumber || '41-789-32'}
                                 </span>
                               </div>
                             </div>
 
-                            <div className="flex items-center justify-between border-t border-gray-900/60 pt-3">
+                            <div className="flex items-center justify-between border-t border-slate-200 pt-3">
                               <div className="text-right">
-                                <span className="text-[9px] text-gray-500 block font-bold">{lang === 'ar' ? 'الوقت المقدر' : 'Estimated ETA'}</span>
-                                <span className="text-xs font-black text-emerald-400">{bid.etaMinutes || 8} دقائق</span>
+                                <span className="text-[9px] text-slate-500 block font-bold">{lang === 'ar' ? 'الوقت المقدر' : 'Estimated ETA'}</span>
+                                <span className="text-xs font-black text-emerald-700">{bid.etaMinutes || 8} دقائق</span>
                               </div>
                               <div className="text-right">
-                                <span className="text-[9px] text-gray-500 block font-bold">{lang === 'ar' ? 'السعر الكلي للمشوار' : 'Total Fare'}</span>
-                                <span className="text-base font-black text-white">{bid.price} ₪</span>
+                                <span className="text-[9px] text-slate-500 block font-bold">{lang === 'ar' ? 'السعر الكلي للمشوار' : 'Total Fare'}</span>
+                                <span className="text-base font-black text-slate-900">{bid.price} ₪</span>
                               </div>
                             </div>
 
@@ -1076,7 +1077,7 @@ export default function TaxiTab({
                                   console.error("Error accepting bid:", err);
                                 }
                               }}
-                              className="w-full py-2 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-black font-extrabold text-xs rounded-xl transition-all shadow-md cursor-pointer flex items-center justify-center gap-1"
+                              className="w-full py-2 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-extrabold text-xs rounded-xl transition-all shadow-xs cursor-pointer flex items-center justify-center gap-1"
                             >
                               <span>{lang === 'ar' ? 'قبول العرض وحجز المشوار 🚖' : 'Accept Offer & Book Ride 🚖'}</span>
                             </button>
@@ -1099,22 +1100,22 @@ export default function TaxiTab({
                 className="space-y-6"
               >
                 {/* Active Ride Banner */}
-                <div className="bg-gradient-to-r from-amber-500/10 to-orange-500/10 border border-amber-500/20 p-5 rounded-3xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xl select-none">
+                <div className="bg-amber-50/70 border border-amber-200 p-5 rounded-3xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs select-none">
                   <div className="flex items-start gap-4">
-                    <div className="w-12 h-12 bg-amber-500/20 text-amber-400 border border-amber-500/35 rounded-2xl flex items-center justify-center shrink-0">
+                    <div className="w-12 h-12 bg-amber-100 text-amber-700 border border-amber-300 rounded-2xl flex items-center justify-center shrink-0">
                       <Car className="w-6 h-6 animate-pulse" />
                     </div>
                     <div>
-                      <span className="text-[10px] uppercase font-black tracking-wider text-amber-500 block">
+                      <span className="text-[10px] uppercase font-black tracking-wider text-amber-700 block">
                         {t.statusLabel}
                       </span>
-                      <h3 className="text-base md:text-lg font-black text-white mt-0.5">
+                      <h3 className="text-base md:text-lg font-black text-slate-900 mt-0.5">
                         {simStep === 'driver_assigned' && t.driverFound}
                         {simStep === 'driver_arrived' && t.driverArrived}
                         {simStep === 'riding' && t.tripStarted}
                         {simStep === 'completed' && t.tripCompleted}
                       </h3>
-                      <p className="text-xs text-gray-400 font-medium leading-normal mt-1">
+                      <p className="text-xs text-slate-600 font-medium leading-normal mt-1">
                         {simStep === 'driver_assigned' && "القصة تبدأ! السائق في الطريق لاستلامك."}
                         {simStep === 'driver_arrived' && t.driverArrivedDesc}
                         {simStep === 'riding' && t.tripStartedDesc}
@@ -1124,41 +1125,41 @@ export default function TaxiTab({
                   </div>
 
                   {/* Real-time duration stats */}
-                  <div className="flex items-center gap-6 border-t sm:border-t-0 sm:border-l border-gray-800 pt-4 sm:pt-0 sm:pl-6 shrink-0 text-right">
+                  <div className="flex items-center gap-6 border-t sm:border-t-0 sm:border-l border-amber-200 pt-4 sm:pt-0 sm:pl-6 shrink-0 text-right">
                     <div>
-                      <span className="text-[10px] text-gray-500 font-bold block">{t.distanceLabel}</span>
-                      <span className="text-sm font-black text-white">{getTripEstimates().distance}</span>
+                      <span className="text-[10px] text-slate-500 font-bold block">{t.distanceLabel}</span>
+                      <span className="text-sm font-black text-slate-900">{getTripEstimates().distance}</span>
                     </div>
                     <div>
-                      <span className="text-[10px] text-gray-500 font-bold block">{t.durationLabel}</span>
-                      <span className="text-sm font-black text-white">{getTripEstimates().duration}</span>
+                      <span className="text-[10px] text-slate-500 font-bold block">{t.durationLabel}</span>
+                      <span className="text-sm font-black text-slate-900">{getTripEstimates().duration}</span>
                     </div>
                   </div>
                 </div>
 
                  {/* ESCROW DEPOSIT CARD */}
                 {activeRequest && activeRequest.status === 'awaiting_deposit' && (
-                  <div className="bg-gradient-to-br from-[#1E1B4B]/80 to-[#111827]/90 border border-indigo-500/30 p-6 rounded-3xl shadow-xl space-y-4 text-right rtl:text-right ltr:text-left">
+                  <div className="bg-indigo-50/70 border border-indigo-200 p-6 rounded-3xl shadow-sm space-y-4 text-right rtl:text-right ltr:text-left">
                     <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 bg-indigo-500/10 text-indigo-400 border border-indigo-500/20 rounded-xl flex items-center justify-center shrink-0">
+                      <div className="w-10 h-10 bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-xl flex items-center justify-center shrink-0">
                         <Lock className="w-5 h-5 animate-pulse" />
                       </div>
                       <div className="text-right">
-                        <h3 className="text-sm font-black text-indigo-400 uppercase tracking-wider">
+                        <h3 className="text-sm font-black text-indigo-800 uppercase tracking-wider">
                           {lang === 'ar' ? 'تأمين المشوار في نظام الضمان سيسترو 🔐' : 'Secure Booking in Escrow Safeguard 🔐'}
                         </h3>
-                        <p className="text-[11px] text-gray-400 font-bold mt-0.5">
+                        <p className="text-[11px] text-slate-600 font-bold mt-0.5">
                           {lang === 'ar' ? 'يتم تعليق الأجرة بأمان ولا يتم تحريرها للكابتن إلا بعد وصولك وجهتك بالسلامة وتأكيدك.' : 'The ride fare is held safely and will not be released to the captain until you arrive at your destination.'}
                         </p>
                       </div>
                     </div>
 
-                    <div className="bg-gray-950/60 p-4 rounded-2xl border border-gray-900/60 flex items-center justify-between">
+                    <div className="bg-white p-4 rounded-2xl border border-indigo-200 flex items-center justify-between">
                       <div className="text-right">
-                        <span className="text-[10px] text-gray-500 font-bold block">{lang === 'ar' ? 'السعر المتفق عليه' : 'Agreed Ride Fare'}</span>
-                        <span className="text-xl font-black text-white">{activeRequest.approximatePrice || 100} ₪</span>
+                        <span className="text-[10px] text-slate-500 font-bold block">{lang === 'ar' ? 'السعر المتفق عليه' : 'Agreed Ride Fare'}</span>
+                        <span className="text-xl font-black text-slate-900">{activeRequest.approximatePrice || 100} ₪</span>
                       </div>
-                      <div className="text-left font-mono text-[10px] text-gray-500">
+                      <div className="text-left font-mono text-[10px] text-indigo-700 font-bold">
                         STATUS: ESCROW_HOLD
                       </div>
                     </div>
@@ -1187,7 +1188,7 @@ export default function TaxiTab({
                           console.error("Error depositing escrow:", err);
                         }
                       }}
-                      className="w-full py-3 bg-gradient-to-r from-indigo-500 to-indigo-600 hover:from-indigo-400 hover:to-indigo-500 text-white font-extrabold text-xs rounded-xl transition-all shadow-md cursor-pointer flex items-center justify-center gap-1.5"
+                      className="w-full py-3 bg-gradient-to-r from-indigo-600 to-indigo-700 hover:from-indigo-500 hover:to-indigo-600 text-white font-extrabold text-xs rounded-xl transition-all shadow-md cursor-pointer flex items-center justify-center gap-1.5"
                     >
                       <span>{lang === 'ar' ? 'إيداع الأجرة وتأكيد الحجز الفوري 💳' : 'Deposit Fare & Confirm Booking 💳'}</span>
                     </button>
@@ -1195,8 +1196,8 @@ export default function TaxiTab({
                 )}
 
                 {/* Driver information card */}
-                <div className="bg-[#111827]/60 border border-gray-850 p-6 rounded-3xl shadow-xl backdrop-blur-md">
-                  <h3 className="text-sm font-black text-amber-500 uppercase tracking-wider mb-4 flex items-center gap-2">
+                <div className="bg-white border border-slate-200 p-6 rounded-3xl shadow-sm">
+                  <h3 className="text-sm font-black text-amber-700 uppercase tracking-wider mb-4 flex items-center gap-2">
                     <User className="w-4 h-4" />
                     <span>{t.driverDetails}</span>
                   </h3>
@@ -1204,7 +1205,7 @@ export default function TaxiTab({
                   <div className="flex flex-col sm:flex-row items-center justify-between gap-6">
                     {/* Driver main avatar details */}
                     <div className="flex flex-col sm:flex-row items-center gap-4 text-center sm:text-left">
-                      <div className="relative w-16 h-16 rounded-2xl bg-gray-950 overflow-hidden border border-gray-800 flex items-center justify-center shrink-0">
+                      <div className="relative w-16 h-16 rounded-2xl bg-slate-100 overflow-hidden border border-slate-200 flex items-center justify-center shrink-0">
                         <img 
                           src={selectedBid?.avatar || "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=200"} 
                           alt="Driver" 
@@ -1213,16 +1214,16 @@ export default function TaxiTab({
                         />
                       </div>
                       <div className="space-y-1 text-right sm:text-right">
-                        <h4 className="text-base font-black text-white">{selectedBid?.technicianArName || selectedBid?.technicianName || "الكابتن المعتمد"}</h4>
-                        <p className="text-xs text-gray-400 font-bold flex items-center justify-center sm:justify-start gap-1">
+                        <h4 className="text-base font-black text-slate-900">{selectedBid?.technicianArName || selectedBid?.technicianName || "الكابتن المعتمد"}</h4>
+                        <p className="text-xs text-slate-600 font-bold flex items-center justify-center sm:justify-start gap-1">
                           <span>{selectedBid?.carModel || "Silver Skoda Octavia 🚗"}</span>
                         </p>
                         <div className="flex items-center justify-center sm:justify-start gap-3">
-                          <span className="text-[11px] bg-gray-900 border border-gray-800 px-2.5 py-1 rounded-lg font-black text-amber-400">
+                          <span className="text-[11px] bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg font-black text-amber-800">
                             {t.plateNumber} {selectedBid?.plateNumber || "41-789-32"}
                           </span>
-                          <span className="text-xs font-bold text-yellow-400 flex items-center gap-0.5">
-                            <Star className="w-3.5 h-3.5 fill-yellow-400" />
+                          <span className="text-xs font-bold text-amber-600 flex items-center gap-0.5">
+                            <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-500" />
                             <span>{selectedBid?.rating || 4.9} (248 reviews)</span>
                           </span>
                         </div>
@@ -1233,9 +1234,9 @@ export default function TaxiTab({
                     <div className="flex items-center gap-3 w-full sm:w-auto justify-center">
                       <a 
                         href="tel:+972500000000"
-                        className="px-4 py-3 bg-orange-500/10 border border-orange-500/25 text-orange-400 hover:bg-orange-500/20 hover:text-orange-300 rounded-2xl font-bold text-xs transition-all flex items-center gap-2 cursor-pointer"
+                        className="px-4 py-3 bg-orange-50 border border-orange-200 text-orange-800 hover:bg-orange-100 rounded-2xl font-bold text-xs transition-all flex items-center gap-2 cursor-pointer"
                       >
-                        <Phone className="w-4 h-4 text-emerald-500" />
+                        <Phone className="w-4 h-4 text-emerald-600" />
                         <span>اتصال بالكابتن</span>
                       </a>
                       <button 
@@ -1243,7 +1244,7 @@ export default function TaxiTab({
                         onClick={() => {
                           triggerToast(lang === 'ar' ? '🚨 تم توجيه نداء استغاثة فوري لغرفة العمليات المشتركة وسلطات الأمن!' : '🚨 Panic Alert activated! High-priority distress logged.', 'error');
                         }}
-                        className="px-4 py-3 bg-red-600/10 border border-red-500/20 rounded-2xl font-black text-xs text-red-400 hover:bg-red-600/20 transition-all flex items-center gap-2 cursor-pointer"
+                        className="px-4 py-3 bg-red-50 border border-red-200 rounded-2xl font-black text-xs text-red-700 hover:bg-red-100 transition-all flex items-center gap-2 cursor-pointer"
                       >
                         <AlertTriangle className="w-4 h-4 animate-bounce" />
                         <span>SOS طوارئ</span>
@@ -1257,36 +1258,36 @@ export default function TaxiTab({
                   <motion.div 
                     initial={{ opacity: 0, scale: 0.95 }}
                     animate={{ opacity: 1, scale: 1 }}
-                    className="bg-gradient-to-br from-[#111827]/90 to-[#0C101F]/90 border border-amber-500/20 p-6 md:p-8 rounded-3xl shadow-2xl text-center space-y-6"
+                    className="bg-white border border-amber-200 p-6 md:p-8 rounded-3xl shadow-sm text-center space-y-6"
                   >
-                    <div className="w-16 h-16 bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 rounded-full flex items-center justify-center mx-auto shadow-xl">
+                    <div className="w-16 h-16 bg-emerald-50 text-emerald-600 border border-emerald-200 rounded-full flex items-center justify-center mx-auto shadow-xs">
                       <CheckCircle className="w-9 h-9" />
                     </div>
 
                     <div>
-                      <h3 className="text-xl font-black text-white">{t.tripCompleted}</h3>
-                      <p className="text-xs text-gray-400 font-bold max-w-md mx-auto mt-2 leading-relaxed">
+                      <h3 className="text-xl font-black text-slate-900">{t.tripCompleted}</h3>
+                      <p className="text-xs text-slate-600 font-bold max-w-md mx-auto mt-2 leading-relaxed">
                         مشوارك الفاخر انتهى بنجاح تام. الدفعة المالية معلقة بأمان في الضمان. يرجى تحرير الدفعة لمكافأة الكابتن أحمد.
                       </p>
                     </div>
 
                     {/* Escrow Details */}
-                    <div className="bg-gray-950/60 p-4 rounded-2xl border border-gray-900 max-w-md mx-auto flex items-center justify-between text-xs font-semibold">
-                      <span className="text-gray-500">القيمة الإجمالية المحجوزة:</span>
-                      <span className="text-base font-black text-amber-500">{getCalculatedFare()} ₪</span>
+                    <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 max-w-md mx-auto flex items-center justify-between text-xs font-semibold">
+                      <span className="text-slate-600">القيمة الإجمالية المحجوزة:</span>
+                      <span className="text-base font-black text-amber-700">{getCalculatedFare()} ₪</span>
                     </div>
 
                     {/* Stars selection */}
                     <div className="space-y-2">
-                      <label className="text-xs font-black text-amber-500 uppercase tracking-wider block">{t.rateTrip}</label>
+                      <label className="text-xs font-black text-amber-700 uppercase tracking-wider block">{t.rateTrip}</label>
                       <div className="flex justify-center gap-2">
                         {[1, 2, 3, 4, 5].map((star) => (
                           <button
                             key={star}
                             onClick={() => setRating(star)}
-                            className="text-2xl text-yellow-400 focus:outline-none hover:scale-125 transition-all cursor-pointer"
+                            className="text-2xl text-amber-400 focus:outline-none hover:scale-125 transition-all cursor-pointer"
                           >
-                            <Star className={`w-8 h-8 ${star <= rating ? 'fill-yellow-400 text-yellow-400' : 'text-gray-700'}`} />
+                            <Star className={`w-8 h-8 ${star <= rating ? 'fill-amber-400 text-amber-500' : 'text-slate-300'}`} />
                           </button>
                         ))}
                       </div>
@@ -1299,13 +1300,13 @@ export default function TaxiTab({
                         onChange={(e) => setFeedback(e.target.value)}
                         placeholder={t.feedbackPlaceholder}
                         rows={2}
-                        className="w-full bg-gray-950 border border-gray-850 rounded-xl p-3 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-amber-500"
+                        className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:border-amber-500"
                       />
                     </div>
 
                     <button
                       onClick={handleReleaseAndFinish}
-                      className="w-full max-w-md h-14 bg-gradient-to-r from-emerald-500 to-green-600 hover:from-emerald-400 hover:to-green-500 text-white font-black rounded-xl shadow-xl shadow-emerald-500/10 hover:scale-105 transition-all text-sm flex items-center justify-center gap-2.5 cursor-pointer mx-auto"
+                      className="w-full max-w-md h-14 bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-500 hover:to-green-500 text-white font-black rounded-xl shadow-md hover:scale-[1.02] transition-all text-sm flex items-center justify-center gap-2.5 cursor-pointer mx-auto"
                     >
                       <span>🔓💸</span>
                       <span>{t.releaseFare}</span>
@@ -1323,30 +1324,30 @@ export default function TaxiTab({
                 initial={{ opacity: 0, scale: 0.95 }}
                 animate={{ opacity: 1, scale: 1 }}
                 exit={{ opacity: 0, scale: 0.95 }}
-                className="bg-[#111827]/60 border border-gray-850 rounded-3xl p-8 md:p-12 text-center flex flex-col items-center justify-center min-h-[420px] shadow-2xl backdrop-blur-md space-y-6"
+                className="bg-white border border-slate-200 rounded-3xl p-8 md:p-12 text-center flex flex-col items-center justify-center min-h-[420px] shadow-sm space-y-6"
               >
-                <div className="w-16 h-16 bg-emerald-500 text-black rounded-full flex items-center justify-center shadow-2xl shadow-emerald-500/20">
+                <div className="w-16 h-16 bg-emerald-600 text-white rounded-full flex items-center justify-center shadow-md">
                   <Check className="w-8 h-8" />
                 </div>
 
-                <h2 className="text-xl md:text-2xl font-black text-white">{t.tripEnded}</h2>
-                <p className="text-gray-400 font-semibold text-xs md:text-sm max-w-md leading-relaxed">
+                <h2 className="text-xl md:text-2xl font-black text-slate-900">{t.tripEnded}</h2>
+                <p className="text-slate-600 font-semibold text-xs md:text-sm max-w-md leading-relaxed">
                   تمت تسوية قيمة الرحلة وإيداع {getCalculatedFare()} ₪ بنجاح في المحفظة الإلكترونية للكابتن. شكراً لتقييمك ومساهمتك في زيادة موثوقية المجتمع!
                 </p>
 
                 {/* Rating display summary */}
-                <div className="bg-gray-950 p-4 rounded-2xl border border-gray-900 flex flex-col items-center gap-1.5 w-full max-w-sm font-bold">
+                <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 flex flex-col items-center gap-1.5 w-full max-w-sm font-bold">
                   <div className="flex gap-1">
                     {[1, 2, 3, 4, 5].map((star) => (
-                      <Star key={star} className={`w-4 h-4 ${star <= rating ? 'fill-yellow-400 text-yellow-400' : 'text-gray-800'}`} />
+                      <Star key={star} className={`w-4 h-4 ${star <= rating ? 'fill-amber-400 text-amber-500' : 'text-slate-300'}`} />
                     ))}
                   </div>
-                  {feedback && <span className="text-[11px] text-gray-500 italic mt-1 font-medium">"{feedback}"</span>}
+                  {feedback && <span className="text-[11px] text-slate-500 italic mt-1 font-medium">"{feedback}"</span>}
                 </div>
 
                 <button
                   onClick={handleReset}
-                  className="px-8 h-12 bg-amber-500 text-black font-black text-xs rounded-xl hover:bg-amber-400 transition-all cursor-pointer"
+                  className="px-8 h-12 bg-amber-500 text-slate-950 font-black text-xs rounded-xl hover:bg-amber-400 transition-all cursor-pointer shadow-xs"
                 >
                   حجز مشوار جديد 🚕
                 </button>
@@ -1360,34 +1361,34 @@ export default function TaxiTab({
         <div className="lg:col-span-5 space-y-6 flex flex-col justify-between">
           
           {/* SECURE ESCROW VAULT LIVE STATUS VIEW */}
-          <div className="bg-[#111827]/60 border border-gray-850 p-6 rounded-3xl shadow-xl backdrop-blur-md space-y-4">
-            <div className="flex items-center justify-between border-b border-gray-850 pb-3">
-              <h3 className="text-xs font-black text-emerald-400 uppercase tracking-wider flex items-center gap-1.5 select-none">
+          <div className="bg-white border border-slate-200 p-6 rounded-3xl shadow-sm space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <h3 className="text-xs font-black text-emerald-700 uppercase tracking-wider flex items-center gap-1.5 select-none">
                 <ShieldCheck className="w-4 h-4 shrink-0" />
                 <span>محفظة الأمان للرحلة (Ride Vault)</span>
               </h3>
-              <span className="text-[9px] bg-emerald-500/15 border border-emerald-500/20 px-2 py-0.5 rounded-full font-bold text-emerald-400 uppercase tracking-wider">
+              <span className="text-[9px] bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full font-bold text-emerald-700 uppercase tracking-wider">
                 MEMBER FDIC
               </span>
             </div>
 
-            <div className="flex items-center justify-between bg-gray-950/40 p-4 rounded-2xl border border-gray-900">
+            <div className="flex items-center justify-between bg-slate-50 p-4 rounded-2xl border border-slate-200">
               <div>
-                <span className="text-[10px] text-gray-500 font-bold block">مبلغ الدفعة الموقوفة:</span>
-                <span className="text-xl font-black text-white mt-1 block">
+                <span className="text-[10px] text-slate-500 font-bold block">مبلغ الدفعة الموقوفة:</span>
+                <span className="text-xl font-black text-slate-900 mt-1 block">
                   {simStep === 'idle' ? '--- ₪' : `${getCalculatedFare()} ₪`}
                 </span>
               </div>
               <div className="text-right">
-                <span className="text-[10px] text-gray-500 font-bold block">حالة الأمان والضمان:</span>
+                <span className="text-[10px] text-slate-500 font-bold block">حالة الأمان والضمان:</span>
                 <span className={`text-[10px] font-black px-2.5 py-1 rounded-lg border inline-block mt-1 ${
                   simStep === 'idle' 
-                    ? 'bg-gray-900 border-gray-800 text-gray-400' 
+                    ? 'bg-white border-slate-200 text-slate-600' 
                     : simStep === 'completed' 
-                    ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400 animate-pulse' 
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700 animate-pulse' 
                     : simStep === 'finished' 
-                    ? 'bg-gray-900 border-gray-800 text-gray-500' 
-                    : 'bg-amber-500/10 border-amber-500/20 text-amber-400 animate-pulse'
+                    ? 'bg-white border-slate-200 text-slate-500' 
+                    : 'bg-amber-50 border-amber-200 text-amber-800 animate-pulse'
                 }`}>
                   {simStep === 'idle' && 'أنت بانتظار الحجز'}
                   {['searching', 'driver_assigned', 'driver_arrived', 'riding'].includes(simStep) && 'محجوز بالخزنة 🔒'}
@@ -1397,30 +1398,30 @@ export default function TaxiTab({
               </div>
             </div>
 
-            <p className="text-[11px] text-gray-400 leading-normal font-medium">
+            <p className="text-[11px] text-slate-600 leading-normal font-medium">
               {t.escrowLockedDesc}
             </p>
           </div>
 
           {/* DYNAMIC MAP TRACKER DISPLAY */}
-          <div className="bg-[#111827]/60 border border-gray-850 p-4 rounded-3xl shadow-xl h-64 relative overflow-hidden flex flex-col justify-between">
-            <div className="absolute top-3 left-3 z-10 flex items-center gap-1.5 bg-black/70 backdrop-blur-md px-3 py-1.5 rounded-xl border border-gray-800 text-[10px] font-black uppercase text-amber-500">
+          <div className="bg-white border border-slate-200 p-4 rounded-3xl shadow-sm h-64 relative overflow-hidden flex flex-col justify-between">
+            <div className="absolute top-3 left-3 z-10 flex items-center gap-1.5 bg-white/95 backdrop-blur-md px-3 py-1.5 rounded-xl border border-slate-200 text-[10px] font-black uppercase text-amber-700 shadow-xs">
               <MapIcon className="w-3 h-3 shrink-0" />
               <span>{lang === 'ar' ? 'تتبع فوري ثنائي الأبعاد' : lang === 'he' ? 'מעקב מפה דו-מימדי' : '2D GPS NAVIGATION'}</span>
             </div>
 
             {/* Custom Interactive SVG simulation map */}
-            <div className="w-full h-full bg-[#0A0B10] absolute inset-0 flex items-center justify-center select-none">
+            <div className="w-full h-full bg-slate-50 absolute inset-0 flex items-center justify-center select-none">
               
               {/* Fake coordinate grid overlay */}
-              <div className="absolute inset-0 bg-[linear-gradient(to_right,#1f2937_1px,transparent_1px),linear-gradient(to_bottom,#1f2937_1px,transparent_1px)] bg-[size:24px_24px] opacity-10"></div>
+              <div className="absolute inset-0 bg-[linear-gradient(to_right,#cbd5e1_1px,transparent_1px),linear-gradient(to_bottom,#cbd5e1_1px,transparent_1px)] bg-[size:24px_24px] opacity-30"></div>
               
               <svg className="w-full h-full p-4 relative" viewBox="0 0 400 200">
                 {/* Simulated Road route */}
                 <path 
                   d="M 60 140 Q 150 50, 240 140 T 340 70" 
                   fill="none" 
-                  stroke="#1E293B" 
+                  stroke="#CBD5E1" 
                   strokeWidth="8" 
                   strokeLinecap="round" 
                 />
@@ -1444,16 +1445,16 @@ export default function TaxiTab({
 
                 {/* Pin A: Pickup Location */}
                 <g transform="translate(60, 140)">
-                  <circle r="12" fill="#10B981" fillOpacity="0.1" />
-                  <circle r="5" fill="#10B981" />
-                  <text y="-14" textAnchor="middle" fill="#10B981" className="text-[8px] font-black">Pickup</text>
+                  <circle r="12" fill="#10B981" fillOpacity="0.15" />
+                  <circle r="5" fill="#059669" />
+                  <text y="-14" textAnchor="middle" fill="#047857" className="text-[8px] font-black">Pickup</text>
                 </g>
 
                 {/* Pin B: Destination */}
                 <g transform="translate(340, 70)">
-                  <circle r="12" fill="#EF4444" fillOpacity="0.1" />
-                  <circle r="5" fill="#EF4444" />
-                  <text y="-14" textAnchor="middle" fill="#EF4444" className="text-[8px] font-black">Dest</text>
+                  <circle r="12" fill="#EF4444" fillOpacity="0.15" />
+                  <circle r="5" fill="#DC2626" />
+                  <text y="-14" textAnchor="middle" fill="#B91C1C" className="text-[8px] font-black">Dest</text>
                 </g>
 
                 {/* Moving Cab Indicator */}
@@ -1466,7 +1467,7 @@ export default function TaxiTab({
                     }
                     className="transition-all duration-[4000ms] ease-in-out"
                   >
-                    <circle r="14" fill="#F59E0B" fillOpacity="0.15" className="animate-ping" />
+                    <circle r="14" fill="#F59E0B" fillOpacity="0.2" className="animate-ping" />
                     <rect x="-8" y="-8" width="16" height="16" rx="4" fill="#F59E0B" />
                     <text x="0" y="3" textAnchor="middle" fill="#000000" className="text-[8px] font-black">🚕</text>
                   </g>
@@ -1474,7 +1475,7 @@ export default function TaxiTab({
               </svg>
 
               {/* Live coordinates ticker footer */}
-              <div className="absolute bottom-3 right-3 bg-black/80 px-3 py-1.5 rounded-xl border border-gray-900 text-[9px] font-mono font-bold text-gray-500">
+              <div className="absolute bottom-3 right-3 bg-white/95 px-3 py-1.5 rounded-xl border border-slate-200 text-[9px] font-mono font-bold text-slate-600 shadow-xs">
                 GPS: 31.7683° N, 35.2137° E
               </div>
             </div>
@@ -1482,10 +1483,10 @@ export default function TaxiTab({
 
           {/* ACTIVE CHAT BOX WITH DRIVER */}
           {['driver_assigned', 'driver_arrived', 'riding', 'completed'].includes(simStep) && (
-            <div className="bg-[#111827]/60 border border-gray-850 rounded-3xl p-4 shadow-xl flex flex-col h-72">
-              <div className="border-b border-gray-850 pb-2 mb-3 flex items-center justify-between">
-                <h4 className="text-xs font-black text-amber-500 uppercase tracking-wider flex items-center gap-1.5 select-none">
-                  <MessageSquare className="w-4 h-4 text-amber-500 shrink-0" />
+            <div className="bg-white border border-slate-200 rounded-3xl p-4 shadow-sm flex flex-col h-72">
+              <div className="border-b border-slate-200 pb-2 mb-3 flex items-center justify-between">
+                <h4 className="text-xs font-black text-amber-700 uppercase tracking-wider flex items-center gap-1.5 select-none">
+                  <MessageSquare className="w-4 h-4 text-amber-600 shrink-0" />
                   <span>{t.chatHeader}</span>
                 </h4>
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
@@ -1505,19 +1506,19 @@ export default function TaxiTab({
                     }`}
                   >
                     {msg.sender === 'system' ? (
-                      <span className="bg-gray-900/85 text-gray-500 text-[10px] font-bold px-3 py-1 rounded-full border border-gray-850 text-center">
+                      <span className="bg-slate-100 text-slate-600 text-[10px] font-bold px-3 py-1 rounded-full border border-slate-200 text-center">
                         {msg.text}
                       </span>
                     ) : (
                       <div className="max-w-[85%] space-y-0.5">
                         <div className={`p-2.5 rounded-2xl ${
                           msg.sender === 'client' 
-                            ? 'bg-amber-500 text-black rounded-tr-none font-bold' 
-                            : 'bg-gray-900 text-gray-300 rounded-tl-none font-bold'
+                            ? 'bg-amber-500 text-slate-950 rounded-tr-none font-bold' 
+                            : 'bg-slate-100 text-slate-800 rounded-tl-none font-bold border border-slate-200'
                         }`}>
                           {msg.text}
                         </div>
-                        <span className="text-[9px] text-gray-500 block px-1 text-right">
+                        <span className="text-[9px] text-slate-500 block px-1 text-right">
                           {msg.time}
                         </span>
                       </div>
@@ -1534,11 +1535,11 @@ export default function TaxiTab({
                   value={chatInput}
                   onChange={(e) => setChatInput(e.target.value)}
                   placeholder={t.chatPlaceholder}
-                  className="flex-1 bg-gray-950 border border-gray-850 rounded-xl px-3.5 text-xs text-white focus:outline-none focus:border-amber-500 font-bold"
+                  className="flex-1 bg-slate-50 border border-slate-300 rounded-xl px-3.5 text-xs text-slate-900 focus:outline-none focus:border-amber-500 font-bold"
                 />
                 <button 
                   type="submit"
-                  className="w-10 h-10 bg-amber-500 hover:bg-amber-400 text-black rounded-xl flex items-center justify-center transition-all cursor-pointer shrink-0"
+                  className="w-10 h-10 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl flex items-center justify-center transition-all cursor-pointer shrink-0"
                 >
                   <Send className="w-4 h-4 shrink-0" />
                 </button>

@@ -109,72 +109,15 @@
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
     <meta http-equiv="Pragma" content="no-cache" />
     <meta http-equiv="Expires" content="0" />
-    <meta name="theme-color" content="#0A0B10" />
+    <meta name="theme-color" content="#F8FAFC" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="apple-mobile-web-app-title" content="system systro" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="systro" />
   </head>
-  <body class="bg-slate-950 text-slate-100 antialiased selection:bg-amber-500 selection:text-slate-950">
+  <body class="bg-slate-50 text-slate-900 antialiased selection:bg-amber-500 selection:text-slate-950">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
-    <script>
-      // Build version check for instant cache busting on published URL
-      const CURRENT_BUILD_VER = 'systro_build_2026_08_11_v4';
-      const storedVer = localStorage.getItem('systro_app_build_version');
-      
-      if (storedVer !== CURRENT_BUILD_VER) {
-        localStorage.setItem('systro_app_build_version', CURRENT_BUILD_VER);
-        if ('caches' in window) {
-          caches.keys().then((keys) => {
-            keys.forEach((key) => caches.delete(key));
-          });
-        }
-        if ('serviceWorker' in navigator) {
-          navigator.serviceWorker.getRegistrations().then((regs) => {
-            regs.forEach((reg) => reg.unregister());
-          });
-        }
-      }
-
-      // Force unregister all active service workers and clear caches on startup to completely solve PWA caching on the published URL
-      if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.getRegistrations().then((registrations) => {
-          let unregisteredAny = false;
-          for (const registration of registrations) {
-            registration.unregister();
-            unregisteredAny = true;
-          }
-          if (unregisteredAny && !sessionStorage.getItem('sw_purged_v4')) {
-            sessionStorage.setItem('sw_purged_v4', 'true');
-            setTimeout(() => {
-              window.location.reload();
-            }, 300);
-          }
-        }).catch((err) => {});
-      }
-
-      // Purge all cache storage to clear old index.html or JS/CSS chunks
-      if ('caches' in window) {
-        caches.keys().then((keys) => {
-          let deletedAny = false;
-          return Promise.all(
-            keys.map((key) => {
-              return caches.delete(key).then((success) => {
-                if (success) deletedAny = true;
-              });
-            })
-          ).then(() => {
-            if (deletedAny && !sessionStorage.getItem('cache_purged_v4')) {
-              sessionStorage.setItem('cache_purged_v4', 'true');
-              setTimeout(() => {
-                window.location.reload();
-              }, 300);
-            }
-          });
-        }).catch((err) => {});
-      }
-    </script>
   </body>
 </html>
 

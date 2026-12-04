@@ -29,8 +29,7 @@ import {
   AlertCircle,
   Coins
 } from 'lucide-react';
-import { db } from '../firebase';
-import { collection, onSnapshot, doc, setDoc, deleteDoc } from 'firebase/firestore';
+import { db, collection, onSnapshot, doc, setDoc, deleteDoc } from '../firebase';
 import { Product, StoreOrder, StoreOrderItem } from '../types';
 
 interface StoreTabProps {
@@ -483,7 +482,7 @@ export const StoreTab: React.FC<StoreTabProps> = ({
               <ShoppingCart className="w-5 h-5 text-slate-950" />
               <span className="text-slate-950">{lang === 'ar' ? 'سلة المشتريات' : 'Shopping Cart'}</span>
               {cartItemCount > 0 && (
-                <span className="w-6 h-6 bg-slate-950 text-amber-400 rounded-full text-xs font-black flex items-center justify-center animate-pulse">
+                <span className="w-6 h-6 bg-white text-amber-800 border border-amber-300 rounded-full text-xs font-black flex items-center justify-center animate-pulse">
                   {cartItemCount}
                 </span>
               )}
@@ -627,7 +626,7 @@ export const StoreTab: React.FC<StoreTabProps> = ({
                 setSearchQuery('');
                 setSelectedCategory('all');
               }}
-              className="w-full sm:w-auto px-5 py-2.5 bg-slate-900 text-white rounded-xl text-xs font-bold hover:bg-slate-800 transition-all cursor-pointer"
+              className="w-full sm:w-auto px-5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-900 border border-slate-300 rounded-xl text-xs font-bold transition-all cursor-pointer"
             >
               {lang === 'ar' ? 'إعادة ضبط البحث 🔄' : 'Reset Search 🔄'}
             </button>
@@ -667,7 +666,7 @@ export const StoreTab: React.FC<StoreTabProps> = ({
                   
                   {/* Category Pill Tag */}
                   {category && (
-                    <span className="absolute top-3 right-3 rtl:right-3 ltr:left-3 px-3 py-1 bg-slate-900/80 backdrop-blur-md text-amber-300 text-[10px] font-black rounded-full border border-amber-500/30">
+                    <span className="absolute top-3 right-3 rtl:right-3 ltr:left-3 px-3 py-1 bg-white/95 backdrop-blur-md text-amber-800 text-[10px] font-black rounded-full border border-amber-200 shadow-xs">
                       {category}
                     </span>
                   )}
@@ -725,7 +724,7 @@ export const StoreTab: React.FC<StoreTabProps> = ({
 
       {/* Product Details Modal */}
       {selectedProductDetail && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm animate-fade-in">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm animate-fade-in">
           <div className="bg-white rounded-3xl max-w-lg w-full overflow-hidden shadow-2xl border border-slate-200 animate-scale-up space-y-0 text-right rtl:text-right ltr:text-left">
             <div className="relative h-64 bg-slate-100">
               <img
@@ -735,7 +734,7 @@ export const StoreTab: React.FC<StoreTabProps> = ({
               />
               <button
                 onClick={() => setSelectedProductDetail(null)}
-                className="absolute top-4 right-4 rtl:right-4 ltr:left-4 p-2 bg-slate-950/60 hover:bg-slate-950 text-white rounded-full transition-all cursor-pointer"
+                className="absolute top-4 right-4 rtl:right-4 ltr:left-4 p-2 bg-white/90 hover:bg-white text-slate-800 rounded-full border border-slate-200 shadow-sm transition-all cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -786,7 +785,7 @@ export const StoreTab: React.FC<StoreTabProps> = ({
 
       {/* Cart Drawer Modal */}
       {isCartOpen && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/60 backdrop-blur-sm animate-fade-in">
+        <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/40 backdrop-blur-sm animate-fade-in">
           <div className="bg-white w-full max-w-md h-full shadow-2xl flex flex-col justify-between animate-slide-left p-6 space-y-6 text-right rtl:text-right ltr:text-left overflow-y-auto">
             {/* Header */}
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
@@ -884,7 +883,7 @@ export const StoreTab: React.FC<StoreTabProps> = ({
 
       {/* Checkout Form Modal (Customer Details & Order Breakdown) */}
       {isCheckoutModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm animate-fade-in">
           <div className="bg-white rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto shadow-2xl border border-slate-200 p-6 space-y-6 text-right rtl:text-right ltr:text-left">
             
             {/* Modal Header */}
@@ -1084,7 +1083,7 @@ export const StoreTab: React.FC<StoreTabProps> = ({
 
       {/* Customer Orders History Modal (طلباتي في المتجر) */}
       {isMyOrdersOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm animate-fade-in">
           <div className="bg-white rounded-3xl max-w-2xl w-full max-h-[90vh] overflow-y-auto shadow-2xl border border-slate-200 p-6 space-y-6 text-right rtl:text-right ltr:text-left">
             
             {/* Header */}
@@ -1131,7 +1130,7 @@ export const StoreTab: React.FC<StoreTabProps> = ({
                       {/* Top Bar: Order ID, Date, Status */}
                       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 border-b border-slate-200 pb-3">
                         <div className="flex items-center gap-2">
-                          <span className="px-2.5 py-1 bg-slate-900 text-amber-400 font-mono font-extrabold text-xs rounded-lg">
+                          <span className="px-2.5 py-1 bg-amber-50 border border-amber-200 text-amber-800 font-mono font-extrabold text-xs rounded-lg">
                             #{ord.id}
                           </span>
                           <span className="text-[10px] text-slate-500 font-bold">
@@ -1213,7 +1212,7 @@ export const StoreTab: React.FC<StoreTabProps> = ({
 
       {/* Success Confirmation Modal */}
       {orderSuccessModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm animate-fade-in">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm animate-fade-in">
           <div className="bg-white rounded-3xl max-w-md w-full p-6 text-center space-y-4 border border-slate-200 shadow-2xl animate-scale-up text-right rtl:text-right ltr:text-left">
             <div className="w-16 h-16 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center mx-auto">
               <CheckCircle2 className="w-10 h-10 animate-bounce" />
@@ -1255,7 +1254,7 @@ export const StoreTab: React.FC<StoreTabProps> = ({
 
             <button
               onClick={() => setOrderSuccessModal(false)}
-              className="w-full py-3 bg-slate-900 hover:bg-slate-800 text-white font-black text-xs rounded-xl transition-all cursor-pointer"
+              className="w-full py-3 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs rounded-xl transition-all cursor-pointer"
             >
               {lang === 'ar' ? 'ممتاز، حسناً 👍' : 'Great, Got it 👍'}
             </button>

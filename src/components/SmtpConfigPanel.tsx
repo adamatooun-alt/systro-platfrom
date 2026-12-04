@@ -11,6 +11,7 @@ import {
   Info,
   Check
 } from 'lucide-react';
+import { getAdminHeaders } from '../utils/authFetch';
 
 interface SmtpStatus {
   configured: boolean;
@@ -59,7 +60,7 @@ export default function SmtpConfigPanel({
     try {
       const response = await fetch('/api/test-smtp', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ testEmail: testEmail.trim() })
       });
 
@@ -260,7 +261,7 @@ export default function SmtpConfigPanel({
           <button
             type="submit"
             disabled={isTesting}
-            className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-700 text-white font-black text-xs rounded-xl flex items-center justify-center gap-2 transition-all cursor-pointer shadow-md shrink-0"
+            className="px-5 py-2.5 bg-amber-500 hover:bg-amber-400 disabled:bg-slate-200 disabled:text-slate-500 text-slate-950 font-black text-xs rounded-xl flex items-center justify-center gap-2 transition-all cursor-pointer shadow-sm shrink-0"
           >
             {isTesting ? (
               <>
@@ -327,7 +328,7 @@ export default function SmtpConfigPanel({
                 <li>{lang === 'ar' ? 'انسخ الرمز المكون من 16 حرفاً الناتج واضعه في الـ Configuration.' : lang === 'he' ? 'העתק את הקוד בן 16 התווים שנוצר והזן אותו בהגדרות.' : 'Copy the generated 16-letter application key code securely.'}</li>
               </ul>
               
-              <div className="bg-slate-900 text-slate-200 p-3.5 rounded-xl font-mono text-[10px] space-y-1 text-left select-all">
+              <div className="bg-slate-100 border border-slate-200 text-slate-800 p-3.5 rounded-xl font-mono text-[10px] space-y-1 text-left select-all overflow-x-auto">
                 <div>SMTP_HOST="smtp.gmail.com"</div>
                 <div>SMTP_PORT="587"</div>
                 <div>SMTP_USER="your-email@gmail.com"</div>
@@ -348,7 +349,7 @@ export default function SmtpConfigPanel({
                 <li>{lang === 'ar' ? 'Brevo يمنحك 300 رسالة يومياً بشكل مجاني تماماً.' : lang === 'he' ? 'Brevo מעניקה לך 300 אימיילים ביום בחינם לחלוטין.' : 'Brevo gives you 300 high-delivery emails per day 100% free of charge.'}</li>
               </ul>
               
-              <div className="bg-slate-900 text-slate-200 p-3.5 rounded-xl font-mono text-[10px] space-y-1 text-left select-all">
+              <div className="bg-slate-100 border border-slate-200 text-slate-800 p-3.5 rounded-xl font-mono text-[10px] space-y-1 text-left select-all overflow-x-auto">
                 <div>SMTP_HOST="smtp-relay.brevo.com"</div>
                 <div>SMTP_PORT="587"</div>
                 <div>SMTP_USER="your-brevo-login-email@gmail.com"</div>
@@ -369,7 +370,7 @@ export default function SmtpConfigPanel({
                 <li>{lang === 'ar' ? 'اسم المستخدم يجب أن يكون دائماً "resend" لمصادقة التوصيل.' : lang === 'he' ? 'שם המשתמש חייב להיות תמיד "resend" כדי לאמת את החיבור.' : 'Username must be set exactly to "resend" to complete authentication.'}</li>
               </ul>
               
-              <div className="bg-slate-900 text-slate-200 p-3.5 rounded-xl font-mono text-[10px] space-y-1 text-left select-all">
+              <div className="bg-slate-100 border border-slate-200 text-slate-800 p-3.5 rounded-xl font-mono text-[10px] space-y-1 text-left select-all overflow-x-auto">
                 <div>SMTP_HOST="smtp.resend.com"</div>
                 <div>SMTP_PORT="465"</div>
                 <div>SMTP_USER="resend"</div>

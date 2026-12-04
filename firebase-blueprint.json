@@ -1,14 +1,46 @@
 {
   "$schema": "https://firebase.google.com/schemas/firestore-blueprint/v1.json",
   "collections": {
+    "admins": {
+      "description": "Administrator UID allowlist documents",
+      "documents": {
+        "adminId": {
+          "fields": {
+            "email": { "type": "string" },
+            "role": { "type": "string" },
+            "createdAt": { "type": "string" }
+          }
+        }
+      }
+    },
+    "users": {
+      "description": "Registered platform user profiles and active session metadata",
+      "documents": {
+        "userId": {
+          "fields": {
+            "id": { "type": "string" },
+            "email": { "type": "string" },
+            "name": { "type": "string" },
+            "role": { "type": "string", "nullable": true },
+            "phone": { "type": "string" },
+            "avatar": { "type": "string" },
+            "activeSessionId": { "type": "string" },
+            "isOnline": { "type": "boolean" },
+            "lastActive": { "type": "number" }
+          }
+        }
+      }
+    },
     "requests": {
-      "description": "Rescue requests submitted by clients",
+      "description": "Rescue and VIP taxi requests submitted by clients",
       "documents": {
         "requestId": {
           "fields": {
             "id": { "type": "string" },
             "clientName": { "type": "string" },
             "clientPhone": { "type": "string" },
+            "requestedBy": { "type": "string" },
+            "sessionId": { "type": "string" },
             "locationLat": { "type": "number" },
             "locationLng": { "type": "number" },
             "locationName": { "type": "string" },
@@ -17,6 +49,7 @@
             "description": { "type": "string" },
             "status": { "type": "string" },
             "escrowAmount": { "type": "number" },
+            "approximatePrice": { "type": "number" },
             "selectedTechnicianId": { "type": "string", "nullable": true },
             "timestamp": { "type": "string" }
           }
@@ -42,7 +75,7 @@
       }
     },
     "chats": {
-      "description": "Chat messages between client and technician",
+      "description": "Chat messages scoped to a rescue request",
       "documents": {
         "chatId": {
           "fields": {
@@ -89,8 +122,23 @@
         }
       }
     },
+    "payout_requests": {
+      "description": "Technician withdrawal and payout requests",
+      "documents": {
+        "payoutId": {
+          "fields": {
+            "id": { "type": "string" },
+            "technicianEmail": { "type": "string" },
+            "technicianId": { "type": "string" },
+            "amount": { "type": "number" },
+            "status": { "type": "string" },
+            "createdAt": { "type": "string" }
+          }
+        }
+      }
+    },
     "services": {
-      "description": "Available emergency rescue services (both default and custom added by providers)",
+      "description": "Available emergency rescue services",
       "documents": {
         "serviceId": {
           "fields": {
@@ -105,8 +153,24 @@
         }
       }
     },
+    "pending_services": {
+      "description": "Custom service proposals awaiting admin review",
+      "documents": {
+        "proposalId": {
+          "fields": {
+            "id": { "type": "string" },
+            "name": { "type": "string" },
+            "arName": { "type": "string" },
+            "description": { "type": "string" },
+            "arDescription": { "type": "string" },
+            "requestedBy": { "type": "string" },
+            "estimatedPrice": { "type": "number" }
+          }
+        }
+      }
+    },
     "technicians": {
-      "description": "Registered roadside assistance providers/technicians",
+      "description": "Registered roadside assistance providers and technicians",
       "documents": {
         "technicianId": {
           "fields": {
@@ -114,6 +178,7 @@
             "name": { "type": "string" },
             "arName": { "type": "string" },
             "phone": { "type": "string" },
+            "email": { "type": "string" },
             "rating": { "type": "number" },
             "reviewsCount": { "type": "number" },
             "isOnline": { "type": "boolean" },
@@ -124,6 +189,19 @@
             "arCarModel": { "type": "string" },
             "plateNumber": { "type": "string" },
             "serviceId": { "type": "string" }
+          }
+        }
+      }
+    },
+    "website_issues": {
+      "description": "User-submitted bug reports and support tickets",
+      "documents": {
+        "issueId": {
+          "fields": {
+            "name": { "type": "string" },
+            "phone": { "type": "string" },
+            "issue": { "type": "string" },
+            "createdAt": { "type": "string" }
           }
         }
       }
@@ -174,8 +252,26 @@
         }
       }
     },
+    "store_orders": {
+      "description": "Customer store orders and aircraft/equipment bookings",
+      "documents": {
+        "orderId": {
+          "fields": {
+            "id": { "type": "string" },
+            "customerName": { "type": "string" },
+            "customerPhone": { "type": "string" },
+            "customerEmail": { "type": "string" },
+            "userEmail": { "type": "string" },
+            "customerAddress": { "type": "string" },
+            "totalAmount": { "type": "number" },
+            "status": { "type": "string" },
+            "createdAt": { "type": "string" }
+          }
+        }
+      }
+    },
     "public_group_chat": {
-      "description": "Real-time open broadcast group chat for technicians, clients, and admin",
+      "description": "Authenticated broadcast group chat for technicians, clients, and admin",
       "documents": {
         "messageId": {
           "fields": {
@@ -186,6 +282,39 @@
             "text": { "type": "string" },
             "timestamp": { "type": "string" },
             "createdTime": { "type": "number" }
+          }
+        }
+      }
+    },
+    "private_chats": {
+      "description": "Direct private messages between platform participants",
+      "documents": {
+        "messageId": {
+          "fields": {
+            "id": { "type": "string" },
+            "chatId": { "type": "string" },
+            "senderName": { "type": "string" },
+            "senderEmail": { "type": "string" },
+            "recipientName": { "type": "string" },
+            "recipientEmail": { "type": "string" },
+            "text": { "type": "string" },
+            "createdTime": { "type": "number" }
+          }
+        }
+      }
+    },
+    "login_logs": {
+      "description": "Audit records of authenticated user sessions",
+      "documents": {
+        "logId": {
+          "fields": {
+            "id": { "type": "string" },
+            "email": { "type": "string" },
+            "name": { "type": "string" },
+            "role": { "type": "string" },
+            "loginTime": { "type": "number" },
+            "deviceInfo": { "type": "string" },
+            "isOnline": { "type": "boolean" }
           }
         }
       }

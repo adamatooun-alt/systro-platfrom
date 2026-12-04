@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
-import { collection, addDoc, serverTimestamp, doc, setDoc } from 'firebase/firestore';
-import { db } from '../firebase';
+import { db, collection, addDoc, serverTimestamp, doc, setDoc } from '../firebase';
 import { 
   ShieldCheck, 
   AlertTriangle, 

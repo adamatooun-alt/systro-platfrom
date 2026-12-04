@@ -10,11 +10,12 @@ import {
   Info,
   Check
 } from 'lucide-react';
+import { getAdminHeaders } from '../utils/authFetch';
 
 interface WhatsAppStatus {
   configured: boolean;
-  instanceId: string;
-  token: string;
+  instanceIdMasked: string;
+  hasToken: boolean;
   apiUrl: string;
 }
 
@@ -55,7 +56,7 @@ export default function WhatsAppConfigPanel({
     try {
       const response = await fetch('/api/test-whatsapp', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ testPhone: testPhone.trim() })
       });
 
@@ -172,8 +173,8 @@ export default function WhatsAppConfigPanel({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-right">
             <div className="p-2.5 bg-slate-50 border border-slate-100 rounded-xl flex items-center justify-between">
-              {status?.instanceId ? (
-                <span className="text-xs font-mono font-black text-slate-800">{status.instanceId}</span>
+              {status?.instanceIdMasked ? (
+                <span className="text-xs font-mono font-black text-slate-800">{status.instanceIdMasked}</span>
               ) : (
                 <span className="text-xs font-bold text-red-500">WHATSAPP_INSTANCE_ID {lang === 'ar' ? 'مفقود' : lang === 'he' ? 'חסר' : 'Missing'}</span>
               )}
@@ -190,10 +191,10 @@ export default function WhatsAppConfigPanel({
             </div>
 
             <div className="p-2.5 bg-slate-50 border border-slate-100 rounded-xl flex items-center justify-between sm:col-span-2">
-              {status?.token ? (
+              {status?.hasToken ? (
                 <div className="flex items-center gap-1 text-emerald-600">
                   <Check className="w-3.5 h-3.5" />
-                  <span className="text-[10px] font-mono font-black text-slate-800 truncate max-w-[200px]">••••••••{status.token.substring(status.token.length - 4)}</span>
+                  <span className="text-[10px] font-mono font-black text-slate-800">•••••••• {lang === 'ar' ? 'مؤمن ومسجل' : lang === 'he' ? 'מאובטח ומוגדר' : 'Configured'}</span>
                 </div>
               ) : (
                 <span className="text-xs font-bold text-red-500">WHATSAPP_TOKEN {lang === 'ar' ? 'مفقود' : lang === 'he' ? 'חסר' : 'Missing'}</span>
@@ -225,7 +226,7 @@ export default function WhatsAppConfigPanel({
           <button
             type="submit"
             disabled={isTesting}
-            className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-700 text-white font-black text-xs rounded-xl flex items-center justify-center gap-2 transition-all cursor-pointer shadow-md shrink-0"
+            className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-200 disabled:text-slate-500 text-white font-black text-xs rounded-xl flex items-center justify-center gap-2 transition-all cursor-pointer shadow-sm shrink-0"
           >
             {isTesting ? (
               <>
@@ -274,7 +275,7 @@ export default function WhatsAppConfigPanel({
               <li>{lang === 'ar' ? 'احصل على Instance ID و Token الخاصين بك واكتبهم في ملف البيئة (Environment variables) أدناه:' : lang === 'he' ? 'קבל את ה-Instance ID וה-Token האישיים שלך והוסף אותם להגדרות הסביבה:' : 'Get your custom Instance ID and Token, then add them to your environment variables:'}</li>
             </ul>
             
-            <div className="bg-slate-900 text-slate-200 p-3.5 rounded-xl font-mono text-[10px] space-y-1 text-left select-all">
+            <div className="bg-slate-100 border border-slate-200 text-slate-800 p-3.5 rounded-xl font-mono text-[10px] space-y-1 text-left select-all overflow-x-auto">
               <div>WHATSAPP_INSTANCE_ID="instanceXXXXX"</div>
               <div>WHATSAPP_TOKEN="your_ultramsg_secret_token_here"</div>
               <div>WHATSAPP_API_URL="https://api.ultramsg.com"</div>

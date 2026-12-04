@@ -1,5 +1,6 @@
 import React from 'react';
 import { ShieldCheck, AlertTriangle, AlertCircle, Activity, X, Mail, CheckCircle2, Lock } from 'lucide-react';
+import { setUserToken } from '../utils/authFetch';
 
 interface LoginPortalProps {
   lang: 'ar' | 'en' | 'he';
@@ -200,6 +201,9 @@ export default function LoginPortal({
 
       const data = await response.json();
       if (response.ok && data.success) {
+        if (data.token) {
+          setUserToken(data.token);
+        }
         sessionStorage.setItem('systro_saved_google_email', trimmedEmail);
         sessionStorage.setItem('systro_saved_google_name', trimmedName);
 
@@ -225,19 +229,19 @@ export default function LoginPortal({
   };
 
   return (
-    <div className="min-h-screen bg-[#031A17] text-white font-sans antialiased selection:bg-amber-500 selection:text-black flex flex-col justify-start items-center relative overflow-y-auto overflow-x-hidden pb-8">
+    <div className="min-h-screen bg-slate-50 text-slate-900 font-sans antialiased selection:bg-amber-500 selection:text-slate-950 flex flex-col justify-start items-center relative overflow-y-auto overflow-x-hidden pb-8">
       
       {/* Header Announcement Bar & Language Selector */}
-      <div className="w-full relative z-50 flex flex-col items-center bg-[#051E1A]/80 backdrop-blur-md border-b border-amber-500/20 shrink-0">
+      <div className="w-full relative z-50 flex flex-col items-center bg-white/95 backdrop-blur-md border-b border-slate-200 shrink-0 shadow-xs">
         
         {/* Top Banner */}
-        <div id="ali-premium-top-banner" className="w-full bg-gradient-to-r from-amber-500/20 via-orange-500/15 to-amber-500/20 py-2 px-3 text-center select-none flex items-center justify-between gap-2 border-b border-amber-500/10">
+        <div id="ali-premium-top-banner" className="w-full bg-gradient-to-r from-amber-50 via-orange-50 to-amber-50 py-2 px-3 text-center select-none flex items-center justify-between gap-2 border-b border-amber-200/80">
           <div className="flex items-center gap-2 mx-auto">
             <span className="relative flex h-2.5 w-2.5 shrink-0">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-500 opacity-75"></span>
               <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-amber-500"></span>
             </span>
-            <span className="text-[11px] sm:text-xs font-black text-amber-300 tracking-wide leading-snug drop-shadow-sm">
+            <span className="text-[11px] sm:text-xs font-black text-amber-800 tracking-wide leading-snug">
               {lang === 'ar' 
                 ? 'المنصة الرقمية المعتمدة للإنقاذ السريع والخدمات الصناعية 🛠️✨' 
                 : lang === 'he'
@@ -266,7 +270,7 @@ export default function LoginPortal({
                 window.location.reload();
               }
             }}
-            className="text-[10px] font-black bg-amber-500/30 hover:bg-amber-500/50 text-amber-200 border border-amber-400/40 px-2.5 py-1 rounded-xl transition-all flex items-center gap-1 shrink-0 cursor-pointer"
+            className="text-[10px] font-black bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 px-2.5 py-1 rounded-xl transition-all flex items-center gap-1 shrink-0 cursor-pointer"
             title="تحديث الصفحة وتفريغ الكاش لرؤية التحديثات الجديدة"
           >
             <span>🔄</span>
@@ -275,8 +279,8 @@ export default function LoginPortal({
         </div>
 
         {/* Language Switcher Bar */}
-        <div className="w-full flex justify-center py-1.5 border-t border-[#031A17]/45 bg-[#031A17]/60">
-          <div className="flex items-center gap-1 bg-sky-950/45 border border-sky-500/15 p-1 rounded-2xl shadow-md">
+        <div className="w-full flex justify-center py-1.5 border-t border-slate-100 bg-slate-50/80">
+          <div className="flex items-center gap-1 bg-white border border-slate-200 p-1 rounded-2xl shadow-xs">
             {[
               { code: 'ar', label: 'عربي' },
               { code: 'he', label: 'עברית' },
@@ -287,8 +291,8 @@ export default function LoginPortal({
                 onClick={() => setLang(item.code as any)}
                 className={`px-3 py-1 text-xs font-black rounded-xl transition-all cursor-pointer ${
                   lang === item.code
-                    ? 'bg-sky-500/25 text-sky-100 border border-sky-400/25 shadow-inner'
-                    : 'text-sky-300/60 hover:text-sky-200 hover:bg-sky-500/10'
+                    ? 'bg-sky-100 text-sky-900 border border-sky-300 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
                 }`}
               >
                 {item.label}
@@ -300,18 +304,18 @@ export default function LoginPortal({
 
       {/* Soft Background Blurs */}
       <div className="absolute inset-0 overflow-hidden pointer-events-none z-0">
-        <div className="absolute -top-[20%] left-[10%] w-[60%] h-[50%] rounded-full bg-cyan-500/8 blur-[130px]"></div>
-        <div className="absolute top-[30%] -right-[15%] w-[50%] h-[50%] rounded-full bg-teal-500/6 blur-[140px]"></div>
-        <div className="absolute -bottom-[10%] left-[15%] w-[45%] h-[45%] rounded-full bg-emerald-500/8 blur-[120px]"></div>
+        <div className="absolute -top-[20%] left-[10%] w-[60%] h-[50%] rounded-full bg-cyan-500/5 blur-[130px]"></div>
+        <div className="absolute top-[30%] -right-[15%] w-[50%] h-[50%] rounded-full bg-teal-500/5 blur-[140px]"></div>
+        <div className="absolute -bottom-[10%] left-[15%] w-[45%] h-[45%] rounded-full bg-amber-500/5 blur-[120px]"></div>
       </div>
 
       {/* Dynamic Toast Alerts */}
       {toast && (
-        <div className="fixed top-6 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 p-4 px-6 rounded-2xl border shadow-2xl backdrop-blur-md animate-fade-in transition-all bg-blue-500/20 border-blue-500/30 text-blue-200">
-          {toast.type === 'success' && <ShieldCheck className="w-5 h-5 shrink-0 text-emerald-400" />}
-          {toast.type === 'warning' && <AlertTriangle className="w-5 h-5 shrink-0 text-amber-400" />}
-          {toast.type === 'error' && <AlertCircle className="w-5 h-5 shrink-0 text-red-400" />}
-          {toast.type === 'info' && <Activity className="w-5 h-5 shrink-0 text-blue-400" />}
+        <div className="fixed top-6 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 p-4 px-6 rounded-2xl border shadow-xl backdrop-blur-md animate-fade-in transition-all bg-white border-blue-200 text-blue-900">
+          {toast.type === 'success' && <ShieldCheck className="w-5 h-5 shrink-0 text-emerald-600" />}
+          {toast.type === 'warning' && <AlertTriangle className="w-5 h-5 shrink-0 text-amber-600" />}
+          {toast.type === 'error' && <AlertCircle className="w-5 h-5 shrink-0 text-red-600" />}
+          {toast.type === 'info' && <Activity className="w-5 h-5 shrink-0 text-blue-600" />}
           <span className="text-sm font-black font-sans">{toast.text}</span>
         </div>
       )}
@@ -327,24 +331,24 @@ export default function LoginPortal({
             <img 
               src="/icon.svg" 
               alt="Systro Logo" 
-              className="w-24 h-24 sm:w-28 sm:h-28 rounded-3xl shadow-[0_12px_40px_rgba(0,182,212,0.5)] object-contain border-2 border-sky-400/60 bg-slate-900/80 p-2.5 transition-transform duration-300 hover:scale-105" 
+              className="w-24 h-24 sm:w-28 sm:h-28 rounded-3xl shadow-lg object-contain border-2 border-sky-300 bg-white p-2.5 transition-transform duration-300 hover:scale-105" 
             />
-            <span className="text-3xl sm:text-5xl font-black tracking-wide text-transparent bg-clip-text bg-gradient-to-b from-[#38BDF8] via-[#0ea5e9] to-[#2563eb] select-none font-sans filter drop-shadow-[0_2px_14px_rgba(6,182,212,0.4)]">
+            <span className="text-3xl sm:text-5xl font-black tracking-wide text-transparent bg-clip-text bg-gradient-to-b from-[#0284c7] via-[#0ea5e9] to-[#2563eb] select-none font-sans">
               Systro
             </span>
           </div>
 
           <div className="flex flex-col items-center gap-2.5 animate-fade-in w-full pt-1">
             <div className="flex items-center gap-2">
-              <span className="w-3.5 h-3.5 rounded-full bg-[#FCAD62] shadow-[0_0_16px_rgba(252,173,98,1)] shrink-0 animate-pulse"></span>
-              <h1 className="text-2xl sm:text-3xl font-black tracking-wide text-[#FDF6E2] select-none filter drop-shadow-md">
+              <span className="w-3.5 h-3.5 rounded-full bg-amber-500 shadow-sm shrink-0 animate-pulse"></span>
+              <h1 className="text-2xl sm:text-3xl font-black tracking-wide text-slate-900 select-none">
                 {lang === 'ar' ? 'لننطلق' : lang === 'he' ? 'בואו נתחיל' : "Let's Go"}
               </h1>
             </div>
 
             {/* Ultra High-Contrast Description Banner */}
-            <div className="bg-[#062d27] border-2 border-emerald-400/50 text-emerald-100 px-5 py-3 rounded-2xl shadow-xl max-w-md w-full">
-              <p className="text-xs sm:text-sm font-black leading-relaxed select-none text-center text-emerald-100 tracking-wide drop-shadow-sm">
+            <div className="bg-emerald-50 border border-emerald-200 text-emerald-900 px-5 py-3 rounded-2xl shadow-xs max-w-md w-full">
+              <p className="text-xs sm:text-sm font-black leading-relaxed select-none text-center text-emerald-900 tracking-wide">
                 {lang === 'ar' 
                   ? 'مرحباً بك في شبكة سيسترو - اختر طريقة تسجيل الدخول المفضلّة للوصول الفوري' 
                   : lang === 'he'
@@ -358,13 +362,13 @@ export default function LoginPortal({
         {/* Main Login Card Container */}
         <div className="w-full relative">
           {/* Badge above card border so it is 100% visible and never clipped */}
-          <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 bg-gradient-to-r from-blue-600 via-sky-600 to-blue-700 text-white text-[11px] sm:text-xs font-black px-4 py-1.5 rounded-full shadow-[0_4px_14px_rgba(37,99,235,0.5)] z-20 whitespace-nowrap border border-sky-400/30 flex items-center gap-1.5">
+          <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 bg-gradient-to-r from-blue-600 via-sky-600 to-blue-700 text-white text-[11px] sm:text-xs font-black px-4 py-1.5 rounded-full shadow-md z-20 whitespace-nowrap border border-sky-400/30 flex items-center gap-1.5">
             <span>🔐</span>
             <span>{lang === 'ar' ? 'تسجيل دخول آمن ومباشر' : lang === 'he' ? 'כניסה מאובטחת ומיידית' : 'Direct Secure Sign-In'}</span>
           </div>
 
-          <div className="bg-[#0B1513] border border-emerald-950 rounded-[28px] sm:rounded-[36px] pt-8 pb-6 px-5 sm:pt-9 sm:pb-8 sm:px-8 space-y-4 shadow-[0_25px_60px_rgba(0,0,0,0.6)] relative overflow-hidden">
-            <div className="absolute -top-12 -right-12 w-28 h-28 bg-[#FCAD62]/5 rounded-full blur-xl"></div>
+          <div className="bg-white border border-slate-200 rounded-[28px] sm:rounded-[36px] pt-8 pb-6 px-5 sm:pt-9 sm:pb-8 sm:px-8 space-y-4 shadow-xl relative overflow-hidden">
+            <div className="absolute -top-12 -right-12 w-28 h-28 bg-amber-500/5 rounded-full blur-xl"></div>
 
             <div className="space-y-4 pt-1">
             
@@ -377,7 +381,7 @@ export default function LoginPortal({
                   if (setShowAppleFallbackModal) setShowAppleFallbackModal(false);
                   handleRealGoogleSignIn();
                 }}
-                className="w-full py-3.5 px-4 bg-white hover:bg-slate-100 active:bg-slate-200 text-slate-800 font-extrabold rounded-2xl text-xs sm:text-sm transition-all flex items-center justify-center gap-2.5 shadow-md cursor-pointer border border-slate-200 group"
+                className="w-full py-3.5 px-4 bg-white hover:bg-slate-50 active:bg-slate-100 text-slate-900 font-extrabold rounded-2xl text-xs sm:text-sm transition-all flex items-center justify-center gap-2.5 shadow-sm cursor-pointer border-2 border-slate-200 group"
               >
                 <svg className="w-5 h-5 shrink-0 group-hover:scale-110 transition-transform" viewBox="0 0 24 24">
                   <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
@@ -401,7 +405,7 @@ export default function LoginPortal({
                     setShowAppleFallbackModal(true);
                   }
                 }}
-                className="w-full py-3.5 px-4 bg-black hover:bg-neutral-900 active:bg-neutral-950 text-white font-extrabold rounded-2xl text-xs sm:text-sm transition-all flex items-center justify-center gap-2.5 shadow-md cursor-pointer border border-neutral-800 group"
+                className="w-full py-3.5 px-4 bg-slate-900 hover:bg-slate-800 active:bg-slate-950 text-white font-extrabold rounded-2xl text-xs sm:text-sm transition-all flex items-center justify-center gap-2.5 shadow-md cursor-pointer border border-slate-800 group"
               >
                 <svg className="w-5 h-5 fill-current text-white shrink-0 group-hover:scale-110 transition-transform" viewBox="0 0 170 170">
                   <path d="M150.37 130.25c-2.45 5.66-5.35 10.87-8.71 15.66-4.58 6.53-8.33 11.05-11.22 13.56-4.48 4.12-9.28 6.23-14.42 6.35-3.69 0-8.14-1.05-13.32-3.18-5.19-2.12-9.97-3.17-14.34-3.17-4.58 0-9.49 1.05-14.75 3.17-5.26 2.13-9.5 3.24-12.74 3.35-4.34.13-9.13-1.9-14.38-6.08-3.6-2.93-7.53-7.69-11.79-14.28-6.19-9.5-11.03-20.13-14.52-31.88-3.48-11.75-5.23-22.85-5.23-33.3 0-14.2 3.52-25.85 10.57-34.96 7.05-9.12 15.89-13.78 26.51-13.98 4.95 0 10.29 1.22 16.03 3.65 5.74 2.43 9.77 3.65 12.09 3.65 1.82 0 5.82-1.25 12.02-3.75 6.19-2.5 11.39-3.68 15.59-3.56 11.4.63 20.67 4.95 27.81 12.98-10.01 6.08-14.89 14.65-14.64 25.72.25 8.7 3.55 16.14 9.9 22.32 6.35 6.18 13.99 9.8 22.92 10.87-2.31 6.83-5.24 13.68-8.79 20.55zM119.22 31.84c0-7.22 2.61-14.21 7.83-20.97 5.22-6.76 11.83-10.87 19.83-12.33.13 1.13.2 2.01.2 2.64 0 7.35-2.65 14.42-7.95 21.21-5.3 6.79-11.95 10.97-19.95 12.54-.13-.75-.2-1.78-.2-3.09z"/>
@@ -413,8 +417,8 @@ export default function LoginPortal({
             </div>
 
             {/* Security Note */}
-            <div className="pt-2 border-t border-emerald-950/40 flex items-center justify-center gap-1.5 text-[10px] sm:text-[11px] text-emerald-300/80 font-bold select-none text-center">
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            <div className="pt-2 border-t border-slate-100 flex items-center justify-center gap-1.5 text-[10px] sm:text-[11px] text-emerald-700 font-bold select-none text-center">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
               <span>{lang === 'ar' ? 'بوابة مشفرة ومحمية بالكامل 100% بدون كلمة سر' : lang === 'he' ? 'התחברות מאובטחת ומוצפנת 100%' : '100% Encrypted & Passwordless Secure Sign-In'}</span>
             </div>
 
@@ -425,8 +429,8 @@ export default function LoginPortal({
 
       {/* Google Interactive Account Modal Fallback */}
       {showGoogleFallbackModal && (
-        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-[100] flex items-center justify-center p-4 animate-fade-in overflow-y-auto">
-          <div className="bg-white border border-slate-100 rounded-[28px] max-w-sm w-full p-6 space-y-5 shadow-2xl text-slate-800 relative my-auto">
+        <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-[100] flex items-center justify-center p-4 animate-fade-in overflow-y-auto">
+          <div className="bg-white border border-slate-200 rounded-[28px] max-w-sm w-full p-6 space-y-5 shadow-2xl text-slate-800 relative my-auto">
             
             <button 
               onClick={() => setShowGoogleFallbackModal(false)}
@@ -562,7 +566,6 @@ export default function LoginPortal({
                     <p className="font-mono text-xs text-slate-700 font-bold break-all bg-white py-1 px-3.5 rounded-lg inline-block border border-slate-100">
                       {customEmail}
                     </p>
-                    {/* Removed simulatedCode block */}
                   </div>
 
                   <div className="space-y-1.5">
@@ -637,31 +640,31 @@ export default function LoginPortal({
 
       {/* Apple Interactive Account Modal Fallback */}
       {showAppleFallbackModal && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-[100] flex items-center justify-center p-4 animate-fade-in overflow-y-auto">
-          <div className="bg-[#0f0f10] border border-neutral-800 rounded-[28px] max-w-sm w-full p-6 space-y-5 shadow-2xl text-white relative my-auto">
+        <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-[100] flex items-center justify-center p-4 animate-fade-in overflow-y-auto">
+          <div className="bg-white border border-slate-200 rounded-[28px] max-w-sm w-full p-6 space-y-5 shadow-2xl text-slate-900 relative my-auto">
             
             <button 
               onClick={() => setShowAppleFallbackModal && setShowAppleFallbackModal(false)}
-              className="absolute top-4 left-4 p-1.5 hover:bg-neutral-800 rounded-full transition-colors cursor-pointer text-neutral-400 hover:text-white"
+              className="absolute top-4 left-4 p-1.5 hover:bg-slate-100 rounded-full transition-colors cursor-pointer text-slate-500 hover:text-slate-900"
             >
               <X className="w-4 h-4" />
             </button>
 
             <div className="space-y-4 pt-2">
               <div className="flex flex-col items-center gap-2 text-center">
-                <svg className="w-9 h-9 fill-current text-white" viewBox="0 0 170 170">
+                <svg className="w-9 h-9 fill-current text-slate-900" viewBox="0 0 170 170">
                   <path d="M150.37 130.25c-2.45 5.66-5.35 10.87-8.71 15.66-4.58 6.53-8.33 11.05-11.22 13.56-4.48 4.12-9.28 6.23-14.42 6.35-3.69 0-8.14-1.05-13.32-3.18-5.19-2.12-9.97-3.17-14.34-3.17-4.58 0-9.49 1.05-14.75 3.17-5.26 2.13-9.5 3.24-12.74 3.35-4.34.13-9.13-1.9-14.38-6.08-3.6-2.93-7.53-7.69-11.79-14.28-6.19-9.5-11.03-20.13-14.52-31.88-3.48-11.75-5.23-22.85-5.23-33.3 0-14.2 3.52-25.85 10.57-34.96 7.05-9.12 15.89-13.78 26.51-13.98 4.95 0 10.29 1.22 16.03 3.65 5.74 2.43 9.77 3.65 12.09 3.65 1.82 0 5.82-1.25 12.02-3.75 6.19-2.5 11.39-3.68 15.59-3.56 11.4.63 20.67 4.95 27.81 12.98-10.01 6.08-14.89 14.65-14.64 25.72.25 8.7 3.55 16.14 9.9 22.32 6.35 6.18 13.99 9.8 22.92 10.87-2.31 6.83-5.24 13.68-8.79 20.55zM119.22 31.84c0-7.22 2.61-14.21 7.83-20.97 5.22-6.76 11.83-10.87 19.83-12.33.13 1.13.2 2.01.2 2.64 0 7.35-2.65 14.42-7.95 21.21-5.3 6.79-11.95 10.97-19.95 12.54-.13-.75-.2-1.78-.2-3.09z"/>
                 </svg>
-                <span className="text-[11px] font-bold text-neutral-400 tracking-wide font-sans">
+                <span className="text-[11px] font-bold text-slate-500 tracking-wide font-sans">
                   {lang === 'ar' ? 'Sign in with Apple ID' : lang === 'he' ? 'Sign in with Apple ID' : 'Sign in with Apple ID'}
                 </span>
               </div>
 
               <div className="space-y-1 text-center">
-                <h2 className="text-lg font-bold text-white tracking-tight leading-tight select-none font-sans">
+                <h2 className="text-lg font-bold text-slate-900 tracking-tight leading-tight select-none font-sans">
                   {lang === 'ar' ? 'تسجيل الدخول باستخدام Apple' : lang === 'he' ? 'התחבר באמצעות Apple' : 'Sign in with Apple'}
                 </h2>
-                <p className="text-xs text-neutral-400 font-medium leading-relaxed px-1">
+                <p className="text-xs text-slate-600 font-medium leading-relaxed px-1">
                   {lang === 'ar' 
                     ? 'أدخل حساب Apple ID أو iCloud الخاص بك للدخول السريع والآمن.' 
                     : lang === 'he'
@@ -676,7 +679,7 @@ export default function LoginPortal({
                 <>
                   <div className="space-y-1">
                     <div className="flex items-center justify-between">
-                      <label className={`block text-[10px] font-extrabold text-neutral-400 uppercase tracking-wide ${lang === 'ar' ? 'text-right' : 'text-left'}`}>
+                      <label className={`block text-[10px] font-extrabold text-slate-500 uppercase tracking-wide ${lang === 'ar' ? 'text-right' : 'text-left'}`}>
                         {lang === 'ar' ? 'البريد الإلكتروني لـ Apple ID / iCloud:' : 'Apple ID / iCloud Email:'}
                       </label>
                       {appleEmail && (
@@ -688,7 +691,7 @@ export default function LoginPortal({
                             sessionStorage.removeItem('systro_saved_apple_email');
                             sessionStorage.removeItem('systro_saved_apple_name');
                           }}
-                          className="text-[10px] font-bold text-white/70 hover:text-white underline cursor-pointer"
+                          className="text-[10px] font-bold text-sky-600 hover:text-sky-800 underline cursor-pointer"
                         >
                           {lang === 'ar' ? 'حساب جديد 🔄' : 'New Account 🔄'}
                         </button>
@@ -710,12 +713,12 @@ export default function LoginPortal({
                         }
                       }}
                       placeholder="name@icloud.com"
-                      className="w-full px-4 py-2.5 bg-neutral-900 border border-neutral-700 rounded-xl text-white font-mono text-sm focus:outline-none focus:border-white text-left"
+                      className="w-full px-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 font-mono text-sm focus:outline-none focus:border-sky-500 text-left"
                     />
                   </div>
 
                   <div className="space-y-1">
-                    <label className={`block text-[10px] font-extrabold text-neutral-400 uppercase tracking-wide ${lang === 'ar' ? 'text-right' : 'text-left'}`}>
+                    <label className={`block text-[10px] font-extrabold text-slate-500 uppercase tracking-wide ${lang === 'ar' ? 'text-right' : 'text-left'}`}>
                       {lang === 'ar' ? 'الاسم بالكامل:' : lang === 'he' ? 'שם מלא:' : 'Full Name:'}
                     </label>
                     <input
@@ -724,26 +727,26 @@ export default function LoginPortal({
                       value={appleName}
                       onChange={(e) => setAppleName(e.target.value)}
                       placeholder={lang === 'ar' ? 'أدخل اسمك الكريم' : lang === 'he' ? 'הזן את שמך המלא' : 'Enter full name'}
-                      className={`w-full px-4 py-2.5 bg-neutral-900 border border-neutral-700 rounded-xl text-white font-bold text-sm focus:outline-none focus:border-white ${lang === 'ar' ? 'text-right' : 'text-left'}`}
+                      className={`w-full px-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 font-bold text-sm focus:outline-none focus:border-sky-500 ${lang === 'ar' ? 'text-right' : 'text-left'}`}
                     />
                   </div>
 
-                  <div className="flex items-start gap-2.5 text-right bg-neutral-900/80 p-3 rounded-xl border border-neutral-800">
+                  <div className="flex items-start gap-2.5 text-right bg-slate-50 p-3 rounded-xl border border-slate-200">
                     <input
                       type="checkbox"
                       id="apple-terms-checkbox"
                       checked={acceptedTerms}
                       onChange={(e) => setAcceptedTerms(e.target.checked)}
-                      className="mt-1 w-4.5 h-4.5 text-white border-neutral-600 rounded focus:ring-white cursor-pointer"
+                      className="mt-1 w-4.5 h-4.5 text-sky-600 border-slate-300 rounded focus:ring-sky-500 cursor-pointer"
                     />
-                    <label htmlFor="apple-terms-checkbox" className="text-[11px] text-neutral-300 font-bold select-none cursor-pointer leading-relaxed text-right w-full">
+                    <label htmlFor="apple-terms-checkbox" className="text-[11px] text-slate-600 font-bold select-none cursor-pointer leading-relaxed text-right w-full">
                       {lang === 'ar' ? (
                         <>
-                          أوافق على <button type="button" onClick={() => setShowTermsModal(true)} className="text-white hover:underline inline font-black cursor-pointer">شروط الخدمة وسياسة الخصوصية</button> الخاصة بـ Apple و Systro.
+                          أوافق على <button type="button" onClick={() => setShowTermsModal(true)} className="text-sky-600 hover:underline inline font-black cursor-pointer">شروط الخدمة وسياسة الخصوصية</button> الخاصة بـ Apple و Systro.
                         </>
                       ) : (
                         <>
-                          I agree to the <button type="button" onClick={() => setShowTermsModal(true)} className="text-white hover:underline inline font-black cursor-pointer">Terms & Privacy Policy</button> of Apple & Systro.
+                          I agree to the <button type="button" onClick={() => setShowTermsModal(true)} className="text-sky-600 hover:underline inline font-black cursor-pointer">Terms & Privacy Policy</button> of Apple & Systro.
                         </>
                       )}
                     </label>
@@ -795,13 +798,13 @@ export default function LoginPortal({
                           setAppleOtpSending(false);
                         }
                       }}
-                      className="w-full py-4 bg-white hover:bg-neutral-100 active:bg-neutral-200 text-black font-black rounded-2xl text-xs sm:text-sm transition-all flex items-center justify-center gap-3 shadow-md cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                      className="w-full py-4 bg-slate-900 hover:bg-slate-800 active:bg-slate-950 text-white font-black rounded-2xl text-xs sm:text-sm transition-all flex items-center justify-center gap-3 shadow-md cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {appleOtpSending ? (
                         <span>{lang === 'ar' ? 'جاري إرسال رمز التحقق...' : 'Sending verification code...'}</span>
                       ) : (
                         <>
-                          <Mail className="w-5 h-5 shrink-0 text-black" />
+                          <Mail className="w-5 h-5 shrink-0 text-white" />
                           <span>
                             {lang === 'ar' ? 'إرسال رمز التحقق لـ Apple ID ✉️' : 'Send Verification Code to Apple ID ✉️'}
                           </span>
@@ -812,20 +815,19 @@ export default function LoginPortal({
                 </>
               ) : (
                 <>
-                  <div className="text-center space-y-2 bg-neutral-900 border border-neutral-800 p-3.5 rounded-2xl">
-                    <p className="text-xs text-neutral-300 font-extrabold leading-relaxed">
+                  <div className="text-center space-y-2 bg-slate-50 border border-slate-200 p-3.5 rounded-2xl">
+                    <p className="text-xs text-slate-700 font-extrabold leading-relaxed">
                       {lang === 'ar' 
                         ? `لقد أرسلنا رمز التحقق إلى حساب Apple ID التالي:` 
                         : `Verification code sent to Apple ID:`}
                     </p>
-                    <p className="font-mono text-xs text-white font-bold break-all bg-black py-1 px-3.5 rounded-lg inline-block border border-neutral-800">
+                    <p className="font-mono text-xs text-slate-900 font-bold break-all bg-white py-1 px-3.5 rounded-lg inline-block border border-slate-200">
                       {appleEmail}
                     </p>
-                    {/* Removed Apple ID simulated code display */}
                   </div>
 
                   <div className="space-y-1.5">
-                    <label className={`block text-[10px] font-extrabold text-neutral-400 uppercase tracking-wide ${lang === 'ar' ? 'text-right' : 'text-left'}`}>
+                    <label className={`block text-[10px] font-extrabold text-slate-500 uppercase tracking-wide ${lang === 'ar' ? 'text-right' : 'text-left'}`}>
                       {lang === 'ar' ? 'رمز التحقق المكون من 6 أرقام:' : '6-Digit Verification Code:'}
                     </label>
                     <input
@@ -835,7 +837,7 @@ export default function LoginPortal({
                       value={appleOtpCode}
                       onChange={(e) => setAppleOtpCode(e.target.value.replace(/\D/g, ''))}
                       placeholder="******"
-                      className="w-full px-4 py-3 bg-neutral-900 border border-neutral-700 rounded-xl text-white font-mono text-center text-lg font-bold tracking-widest focus:outline-none focus:border-white"
+                      className="w-full px-4 py-3 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 font-mono text-center text-lg font-bold tracking-widest focus:outline-none focus:border-sky-500"
                     />
                   </div>
 
@@ -854,6 +856,9 @@ export default function LoginPortal({
                         });
                         const data = await response.json();
                         if (response.ok && data.success) {
+                          if (data.token) {
+                            setUserToken(data.token);
+                          }
                           if (handleRealAppleSignIn) {
                             await handleRealAppleSignIn(true, appleEmail.trim(), appleName.trim() || 'Apple User');
                           } else {
@@ -874,7 +879,7 @@ export default function LoginPortal({
                         setAppleOtpVerifying(false);
                       }
                     }}
-                    className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-500 text-white font-black rounded-2xl text-xs sm:text-sm transition-all flex items-center justify-center gap-3 shadow-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-2xl text-xs sm:text-sm transition-all flex items-center justify-center gap-3 shadow-md cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {appleOtpVerifying ? (
                       <span>{lang === 'ar' ? 'جاري التحقق...' : 'Verifying...'}</span>
@@ -892,7 +897,7 @@ export default function LoginPortal({
                     <button
                       type="button"
                       onClick={() => setAppleOtpSent(false)}
-                      className="text-[11px] text-neutral-400 hover:text-white hover:underline font-bold transition-all cursor-pointer"
+                      className="text-[11px] text-sky-600 hover:text-sky-800 hover:underline font-bold transition-all cursor-pointer"
                     >
                       {lang === 'ar' ? '← تغيير حساب Apple ID' : '← Change Apple ID email'}
                     </button>
@@ -906,25 +911,25 @@ export default function LoginPortal({
 
       {/* Terms of Service & Privacy Modal */}
       {showTermsModal && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-50 flex items-center justify-center p-4 animate-fade-in">
-          <div className="bg-[#0B1513] border border-emerald-900 rounded-3xl max-w-lg w-full p-6 sm:p-8 space-y-5 shadow-2xl text-emerald-100 max-h-[85vh] flex flex-col relative">
-            <div className="flex items-center justify-between border-b border-emerald-900 pb-4">
+        <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fade-in">
+          <div className="bg-white border border-slate-200 rounded-3xl max-w-lg w-full p-6 sm:p-8 space-y-5 shadow-2xl text-slate-800 max-h-[85vh] flex flex-col relative">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-4">
               <div className="flex items-center gap-2">
-                <Lock className="w-5 h-5 text-amber-400" />
-                <h3 className="font-extrabold text-lg text-white">
+                <Lock className="w-5 h-5 text-amber-600" />
+                <h3 className="font-extrabold text-lg text-slate-900">
                   {lang === 'ar' ? 'شروط الخدمة وسياسة الخصوصية' : 'Terms of Service & Privacy Policy'}
                 </h3>
               </div>
               <button
                 onClick={() => setShowTermsModal(false)}
-                className="p-1.5 hover:bg-emerald-950 rounded-full transition-colors text-emerald-400 hover:text-white cursor-pointer"
+                className="p-1.5 hover:bg-slate-100 rounded-full transition-colors text-slate-500 hover:text-slate-900 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto space-y-4 pr-2 text-xs sm:text-sm text-emerald-200/90 leading-relaxed font-sans text-right" dir="rtl">
-              <p className="font-bold text-amber-300">
+            <div className="flex-1 overflow-y-auto space-y-4 pr-2 text-xs sm:text-sm text-slate-700 leading-relaxed font-sans text-right" dir="rtl">
+              <p className="font-bold text-amber-700">
                 أهلاً بك في شبكة Systro للخدمات الرقمية والإنقاذ السريع.
               </p>
               <p>
@@ -938,13 +943,13 @@ export default function LoginPortal({
               </p>
             </div>
 
-            <div className="pt-3 border-t border-emerald-900 flex justify-end">
+            <div className="pt-3 border-t border-slate-200 flex justify-end">
               <button
                 onClick={() => {
                   setAcceptedTerms(true);
                   setShowTermsModal(false);
                 }}
-                className="w-full py-3 bg-emerald-600 hover:bg-emerald-500 text-white font-black rounded-xl text-xs sm:text-sm transition-all flex items-center justify-center gap-2 cursor-pointer shadow-lg"
+                className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-xl text-xs sm:text-sm transition-all flex items-center justify-center gap-2 cursor-pointer shadow-md"
               >
                 <CheckCircle2 className="w-4 h-4" />
                 <span>{lang === 'ar' ? 'موافقة وإغلاق' : 'Accept & Close'}</span>

@@ -1,8 +1,365 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    // --- Core Identity & Authorization Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function hasVerifiedEmail() {
+      return isVerified() && ('email' in request.auth.token) && request.auth.token.email is string;
+    }
+
+    function isOwnerId(docId) {
+      return isVerified() && (
+        request.auth.uid == docId ||
+        (hasVerifiedEmail() && request.auth.token.email == docId)
+      );
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (hasVerifiedEmail() && request.auth.token.email == 'adam.atooun@gmail.com')
+      );
+    }
+
+    function isValidId(val) {
+      return val is string && val.size() >= 1 && val.size() <= 128;
+    }
+
+    function isNonEmptyStr(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isOptionalStr(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    // --- Collection-Specific Schema & Least-Privilege Validators ---
+    function safeUserRole() {
+      return !('role' in request.resource.data) ||
+        request.resource.data.role == null ||
+        request.resource.data.role in ['client', 'technician'];
+    }
+
+    function validUserDoc() {
+      return isOptionalStr(request.resource.data.get('name', null), 120) &&
+        isOptionalStr(request.resource.data.get('email', null), 160) &&
+        isOptionalStr(request.resource.data.get('phone', null), 40);
+    }
+
+    function validTechDoc() {
+      return isOptionalStr(request.resource.data.get('name', null), 120) &&
+        isOptionalStr(request.resource.data.get('phone', null), 40) &&
+        isOptionalStr(request.resource.data.get('carModel', null), 120) &&
+        isOptionalStr(request.resource.data.get('plateNumber', null), 40);
+    }
+
+    function validServiceDoc() {
+      return isValidId(request.resource.data.get('id', '')) &&
+        isNonEmptyStr(request.resource.data.get('name', ''), 120) &&
+        request.resource.data.get('basePrice', 0) is number &&
+        request.resource.data.get('basePrice', 0) >= 0;
+    }
+
+    function validPendingServiceDoc() {
+      return isNonEmptyStr(request.resource.data.get('name', ''), 120) &&
+        isOptionalStr(request.resource.data.get('description', null), 1000);
+    }
+
+    function validRequestDoc() {
+      return isValidId(request.resource.data.get('id', '')) &&
+        isNonEmptyStr(request.resource.data.get('clientName', ''), 120) &&
+        isNonEmptyStr(request.resource.data.get('serviceType', ''), 64) &&
+        isOptionalStr(request.resource.data.get('description', null), 2000) &&
+        request.resource.data.get('locationLat', 0) is number &&
+        request.resource.data.get('locationLng', 0) is number &&
+        request.resource.data.get('escrowAmount', 0) is number &&
+        request.resource.data.get('escrowAmount', 0) >= 0;
+    }
+
+    function validRequestUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+        'status', 'escrowAmount', 'selectedTechnicianId', 'approximatePrice', 'description', 'updatedAt'
+      ]);
+    }
+
+    function validBidDoc() {
+      return isValidId(request.resource.data.get('id', '')) &&
+        isValidId(request.resource.data.get('requestId', '')) &&
+        request.resource.data.get('price', 0) is number &&
+        request.resource.data.get('price', 0) >= 0 &&
+        request.resource.data.get('etaMinutes', 0) is number &&
+        request.resource.data.get('etaMinutes', 0) >= 0;
+    }
+
+    function validChatDoc() {
+      return isValidId(request.resource.data.get('id', '')) &&
+        isValidId(request.resource.data.get('requestId', '')) &&
+        isNonEmptyStr(request.resource.data.get('text', ''), 2000);
+    }
+
+    function validDisputeDoc() {
+      return isValidId(request.resource.data.get('id', '')) &&
+        isValidId(request.resource.data.get('requestId', '')) &&
+        isNonEmptyStr(request.resource.data.get('reason', ''), 1000);
+    }
+
+    function validEscrowDoc() {
+      return isValidId(request.resource.data.get('id', '')) &&
+        isValidId(request.resource.data.get('requestId', '')) &&
+        request.resource.data.get('amount', 0) is number &&
+        request.resource.data.get('amount', 0) >= 0;
+    }
+
+    function validPayoutDoc() {
+      return isValidId(request.resource.data.get('id', '')) &&
+        request.resource.data.get('amount', 0) is number &&
+        request.resource.data.get('amount', 0) > 0;
+    }
+
+    function validIssueDoc() {
+      return isNonEmptyStr(request.resource.data.get('issue', ''), 2000) &&
+        isOptionalStr(request.resource.data.get('name', null), 120) &&
+        isOptionalStr(request.resource.data.get('phone', null), 40);
+    }
+
+    function validStatsUpdate() {
+      return request.resource.data.keys().hasOnly([
+        'activeTechnicians', 'maxTechnicians', 'completedRescues', 'satisfactionRate', 'activeEmergencies'
+      ]);
+    }
+
+    function validProductDoc() {
+      return isValidId(request.resource.data.get('id', '')) &&
+        isNonEmptyStr(request.resource.data.get('titleEn', ''), 160) &&
+        request.resource.data.get('price', 0) is number &&
+        request.resource.data.get('price', 0) >= 0;
+    }
+
+    function validOrderDoc() {
+      return isValidId(request.resource.data.get('id', '')) &&
+        request.resource.data.get('totalAmount', 0) is number &&
+        request.resource.data.get('totalAmount', 0) >= 0 &&
+        isNonEmptyStr(request.resource.data.get('customerName', ''), 120);
+    }
+
+    function validGroupMsgDoc() {
+      return isNonEmptyStr(request.resource.data.get('senderName', ''), 120) &&
+        isNonEmptyStr(request.resource.data.get('text', ''), 2000);
+    }
+
+    function validPrivateMsgDoc() {
+      return isValidId(request.resource.data.get('chatId', '')) &&
+        isNonEmptyStr(request.resource.data.get('senderName', ''), 120) &&
+        isNonEmptyStr(request.resource.data.get('text', ''), 2000);
+    }
+
+    function validLoginLogDoc() {
+      return isValidId(request.resource.data.get('id', '')) &&
+        isNonEmptyStr(request.resource.data.get('email', ''), 160);
+    }
+
+    // 1. Admins registry (read own marker or admin; write admin only)
+    match /admins/{adminId} {
+      allow read: if isVerified() && (request.auth.uid == adminId || isAdmin());
+      allow write: if isAdmin();
+    }
+
+    // 2. Users (strict owner or admin; self cannot escalate role to admin)
+    match /users/{userId} {
+      allow get: if isAdmin() || isOwnerId(userId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() || (isOwnerId(userId) && validUserDoc() && safeUserRole());
+      allow update: if isAdmin() || (isOwnerId(userId) && validUserDoc() && safeUserRole());
+      allow delete: if isAdmin();
+    }
+
+    // 3. Technicians (verified network read; owner or admin write)
+    match /technicians/{techId} {
+      allow read: if isVerified();
+      allow create, update: if isAdmin() || (isOwnerId(techId) && validTechDoc());
+      allow delete: if isAdmin();
+    }
+
+    // 4. Services catalog (verified read; admin write)
+    match /services/{serviceId} {
+      allow read: if isVerified();
+      allow create, update: if isAdmin() && validServiceDoc();
+      allow delete: if isAdmin();
+    }
+
+    // 5. Pending service proposals
+    match /pending_services/{proposalId} {
+      allow read: if isAdmin() || (hasVerifiedEmail() && resource.data.requestedBy == request.auth.token.email);
+      allow create: if hasVerifiedEmail() && request.resource.data.requestedBy == request.auth.token.email && validPendingServiceDoc();
+      allow update, delete: if isAdmin();
+    }
+
+    // 6. Rescue requests
+    match /requests/{requestId} {
+      allow read: if isVerified();
+      allow create: if isVerified() && validRequestDoc() && (
+        isAdmin() ||
+        (hasVerifiedEmail() && request.resource.data.requestedBy == request.auth.token.email) ||
+        request.resource.data.requestedBy == request.auth.uid
+      );
+      allow update: if isAdmin() || (isVerified() && validRequestUpdate() && (
+        (hasVerifiedEmail() && (
+          resource.data.requestedBy == request.auth.token.email ||
+          resource.data.selectedTechnicianId == request.auth.token.email
+        )) ||
+        resource.data.requestedBy == request.auth.uid ||
+        resource.data.selectedTechnicianId == request.auth.uid ||
+        (resource.data.status == 'pending_bids' && request.resource.data.status in ['bidding', 'accepted'])
+      ));
+      allow delete: if isAdmin() || (isVerified() && (
+        (hasVerifiedEmail() && resource.data.requestedBy == request.auth.token.email) ||
+        resource.data.requestedBy == request.auth.uid
+      ));
+    }
+
+    // 7. Technician bids
+    match /bids/{bidId} {
+      allow read: if isVerified();
+      allow create: if isVerified() && validBidDoc() && (
+        isAdmin() ||
+        (hasVerifiedEmail() && (request.resource.data.technicianId == request.auth.token.email || request.resource.data.get('technicianEmail', '') == request.auth.token.email)) ||
+        request.resource.data.technicianId == request.auth.uid
+      );
+      allow update, delete: if isAdmin() || (isVerified() && (
+        (hasVerifiedEmail() && resource.data.technicianId == request.auth.token.email) ||
+        resource.data.technicianId == request.auth.uid
+      ));
+    }
+
+    // 8. Request-scoped chats
+    match /chats/{chatId} {
+      allow read: if isVerified();
+      allow create: if isVerified() && validChatDoc();
+      allow update, delete: if isAdmin();
+    }
+
+    // 9. Disputes
+    match /disputes/{disputeId} {
+      allow read: if isAdmin() || (isVerified() && (
+        (hasVerifiedEmail() && (resource.data.get('clientEmail', '') == request.auth.token.email || resource.data.get('techEmail', '') == request.auth.token.email)) ||
+        resource.data.get('userId', '') == request.auth.uid
+      ));
+      allow create: if isVerified() && validDisputeDoc();
+      allow update, delete: if isAdmin();
+    }
+
+    // 10. Escrows
+    match /escrows/{escrowId} {
+      allow read: if isAdmin() || (isVerified() && (
+        (hasVerifiedEmail() && (resource.data.get('clientEmail', '') == request.auth.token.email || resource.data.get('techEmail', '') == request.auth.token.email)) ||
+        resource.data.get('clientId', '') == request.auth.uid ||
+        resource.data.get('techId', '') == request.auth.uid
+      ));
+      allow create: if isVerified() && validEscrowDoc();
+      allow update, delete: if isAdmin();
+    }
+
+    // 11. Payout requests
+    match /payout_requests/{payoutId} {
+      allow read: if isAdmin() || (isVerified() && (
+        (hasVerifiedEmail() && resource.data.get('technicianEmail', '') == request.auth.token.email) ||
+        resource.data.get('technicianId', '') == request.auth.uid
+      ));
+      allow create: if isVerified() && validPayoutDoc() && (
+        isAdmin() ||
+        (hasVerifiedEmail() && request.resource.data.get('technicianEmail', '') == request.auth.token.email) ||
+        request.resource.data.get('technicianId', '') == request.auth.uid
+      );
+      allow update, delete: if isAdmin();
+    }
+
+    // 12. Website support issues
+    match /website_issues/{issueId} {
+      allow read, update, delete: if isAdmin();
+      allow create: if isVerified() && validIssueDoc();
+    }
+
+    // 13. System statistics
+    match /system_stats/{statsId} {
+      allow read: if isVerified();
+      allow create, update: if isAdmin() || (isVerified() && statsId == 'global' && validStatsUpdate());
+      allow delete: if isAdmin();
+    }
+
+    // 14. Domain & platform settings
+    match /settings/{settingId} {
+      allow read: if isVerified();
+      allow write: if isAdmin();
+    }
+
+    // 15. Store products catalog
+    match /products/{productId} {
+      allow read: if isVerified();
+      allow create, update: if isAdmin() && validProductDoc();
+      allow delete: if isAdmin();
+    }
+
+    // 16. Store orders
+    match /store_orders/{orderId} {
+      allow read: if isAdmin() || (isVerified() && (
+        (hasVerifiedEmail() && (resource.data.get('customerEmail', '') == request.auth.token.email || resource.data.get('userEmail', '') == request.auth.token.email)) ||
+        resource.data.get('userId', '') == request.auth.uid
+      ));
+      allow create: if isVerified() && validOrderDoc() && (
+        isAdmin() ||
+        (hasVerifiedEmail() && (request.resource.data.get('customerEmail', '') == request.auth.token.email || request.resource.data.get('userEmail', '') == request.auth.token.email)) ||
+        request.resource.data.get('userId', '') == request.auth.uid
+      );
+      allow update, delete: if isAdmin();
+    }
+
+    // 17. Public group chat (authenticated network members only)
+    match /public_group_chat/{messageId} {
+      allow read: if isVerified();
+      allow create: if isVerified() && validGroupMsgDoc() && (
+        isAdmin() ||
+        !('senderEmail' in request.resource.data) ||
+        request.resource.data.senderEmail == '' ||
+        (hasVerifiedEmail() && request.resource.data.senderEmail == request.auth.token.email)
+      );
+      allow update: if isAdmin() || (
+        isVerified() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['taskStatus', 'acceptedByTechName', 'acceptedByTechId'])
+      );
+      allow delete: if isAdmin();
+    }
+
+    // 18. Private chats (participant or admin only)
+    match /private_chats/{messageId} {
+      allow read: if isAdmin() || (hasVerifiedEmail() && (
+        resource.data.get('senderEmail', '') == request.auth.token.email ||
+        resource.data.get('recipientEmail', '') == request.auth.token.email
+      ));
+      allow create: if hasVerifiedEmail() && validPrivateMsgDoc() && (
+        isAdmin() ||
+        request.resource.data.get('senderEmail', '') == request.auth.token.email
+      );
+      allow update, delete: if isAdmin();
+    }
+
+    // 19. Login audit logs
+    match /login_logs/{logId} {
+      allow read: if isAdmin() || (hasVerifiedEmail() && resource.data.get('email', '') == request.auth.token.email);
+      allow create, update: if isAdmin() || (hasVerifiedEmail() && request.resource.data.get('email', '') == request.auth.token.email && validLoginLogDoc());
+      allow delete: if isAdmin();
+    }
+
+    // Default-deny all other collections and paths
     match /{document=**} {
-      allow read, write: if true;
+      allow read, write: if false;
     }
   }
 }

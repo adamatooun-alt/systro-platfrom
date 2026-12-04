@@ -48,9 +48,9 @@ import {
   Copy,
   Compass
 } from 'lucide-react';
-import { db } from '../firebase';
-import { doc, setDoc, collection, onSnapshot, deleteDoc, updateDoc } from 'firebase/firestore';
+import { db, doc, setDoc, collection, onSnapshot, deleteDoc, updateDoc } from '../firebase';
 import { Product, StoreOrder, StoreOrderStatus } from '../types';
+import { clearAdminToken, getAdminHeaders } from '../utils/authFetch';
 
 interface AdminPanelProps {
   lang: string;
@@ -418,9 +418,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           <p className="text-xs text-slate-500 font-semibold">{lang === 'ar' ? 'إدارة كاملة للمتجر، تعديل المنتجات، متابعة الطلبات الواردة، والرقابة على الودائع والمستخدمين.' : 'Manage store products, incoming customer orders, active disputes, and system security.'}</p>
         </div>
         <button 
-          onClick={() => {
+          onClick={async () => {
+            try {
+              await fetch('/api/admin/logout', { method: 'POST', headers: getAdminHeaders() });
+            } catch {}
+            clearAdminToken();
             setIsAdminUnlocked(false);
-            sessionStorage.removeItem('systro_admin_unlocked');
             triggerToast(lang === 'ar' ? 'تم إغلاق لوحة الإدارة بنجاح!' : 'Admin Panel locked successfully!', 'info');
           }}
           className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-slate-900 text-xs font-black rounded-xl border border-slate-200 transition-all cursor-pointer flex items-center justify-center gap-1.5 self-center sm:self-auto shadow-sm"
@@ -678,7 +681,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       {/* Edit Product Modal */}
       {editingProduct && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm animate-fade-in">
           <div className="bg-white rounded-3xl max-w-lg w-full p-6 space-y-6 shadow-2xl border border-slate-200 text-right rtl:text-right ltr:text-left">
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
               <div className="flex items-center gap-2">
@@ -810,7 +813,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
           {/* Stats Badges */}
           <div className="flex flex-wrap items-center gap-2 text-xs font-black">
-            <span className="px-3 py-1.5 bg-slate-900 text-amber-400 rounded-xl font-mono">
+            <span className="px-3 py-1.5 bg-amber-50 border border-amber-200 text-amber-800 rounded-xl font-mono">
               {lang === 'ar' ? `إجمالي الطلبات: ${storeOrders.length}` : `Total Orders: ${storeOrders.length}`}
             </span>
             <span className="px-3 py-1.5 bg-amber-500/10 text-amber-700 border border-amber-500/20 rounded-xl font-mono">
@@ -897,7 +900,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   {/* Top Bar */}
                   <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 border-b border-slate-200 pb-3">
                     <div className="flex items-center gap-2">
-                      <span className="px-3 py-1 bg-slate-900 text-amber-400 font-mono font-black text-xs rounded-lg">
+                      <span className="px-3 py-1 bg-amber-50 border border-amber-200 text-amber-800 font-mono font-black text-xs rounded-lg">
                         #{ord.id}
                       </span>
                       <span className="text-xs text-slate-500 font-bold">
@@ -1345,7 +1348,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
                         <a
                           href={`tel:${t.phone}`}
-                          className="py-1.5 px-2.5 bg-slate-900 hover:bg-slate-800 text-amber-400 rounded-xl text-[10px] font-black transition-all flex items-center justify-center gap-1 shrink-0"
+                          className="py-1.5 px-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl text-[10px] font-black transition-all flex items-center justify-center gap-1 shrink-0"
                           title="اتصال هاتف"
                         >
                           <Phone className="w-3.5 h-3.5" />
@@ -1487,7 +1490,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       <span>{log.deviceInfo || 'متصفح ويب Web Browser'}</span>
                     </div>
 
-                    <div className="bg-slate-900 text-amber-400 px-3 py-1.5 rounded-xl text-[11px] font-mono font-bold">
+                    <div className="bg-amber-50 border border-amber-200 text-amber-800 px-3 py-1.5 rounded-xl text-[11px] font-mono font-bold">
                       <span>🕒 {log.formattedTime || new Date(log.loginTime).toLocaleString('ar-EG')}</span>
                     </div>
 

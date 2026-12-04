@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { 
+  db,
   collection, 
   onSnapshot, 
   doc,
@@ -7,8 +8,7 @@ import {
   query, 
   limit,
   serverTimestamp
-} from 'firebase/firestore';
-import { db } from '../firebase';
+} from '../firebase';
 import { 
   MessageSquare, 
   Send, 
@@ -29,6 +29,7 @@ import {
   Sparkles
 } from 'lucide-react';
 import { PublicGroupMessage, PrivateMessage } from '../types';
+import { getSessionHeaders } from '../utils/authFetch';
 
 interface PublicGroupChatProps {
   lang: 'ar' | 'en' | 'he';
@@ -209,7 +210,9 @@ export const PublicGroupChat: React.FC<PublicGroupChatProps> = ({
       const userIdent = currentUserEmail || currentUserName || '';
       if (!userIdent) return;
       try {
-        const res = await fetch(`/api/private-chat?userIdentifier=${encodeURIComponent(userIdent)}`);
+        const res = await fetch(`/api/private-chat?userIdentifier=${encodeURIComponent(userIdent)}`, {
+          headers: getSessionHeaders()
+        });
         if (res.ok) {
           const data = await res.json();
           if (data && Array.isArray(data.messages)) {
@@ -518,7 +521,7 @@ export const PublicGroupChat: React.FC<PublicGroupChatProps> = ({
     try {
       fetch('/api/public-group-chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getSessionHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ message: newMsgObj })
       }).catch(err => console.warn(err));
     } catch (err) {}
@@ -593,7 +596,7 @@ export const PublicGroupChat: React.FC<PublicGroupChatProps> = ({
     try {
       fetch('/api/private-chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getSessionHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ message: newPMsg })
       }).catch(e => console.warn(e));
     } catch (e) {}
@@ -653,7 +656,7 @@ export const PublicGroupChat: React.FC<PublicGroupChatProps> = ({
     try {
       fetch('/api/public-group-chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getSessionHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ message: acceptReplyMsg })
       }).catch(e => console.warn(e));
 
@@ -675,7 +678,7 @@ export const PublicGroupChat: React.FC<PublicGroupChatProps> = ({
 
         fetch('/api/requests/update', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: getSessionHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             id: msg.taskId,
             updates: { status: 'accepted', selectedTechnicianId: currentUserEmail || 'tech-01' }

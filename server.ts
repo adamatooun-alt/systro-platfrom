@@ -1,11 +1,11 @@
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
-import { createServer as createViteServer } from 'vite';
+import crypto from 'crypto';
 import nodemailer from 'nodemailer';
 
-// In-memory OTP store (expires in 10 minutes)
-const otpStore = new Map<string, { code: string; expiresAt: number }>();
+// In-memory OTP store (expires in 10 minutes, max 5 failed attempts)
+const otpStore = new Map<string, { code: string; expiresAt: number; attempts: number }>();
 
 // Global in-memory single active device session store per user account
 const activeUserSessions = new Map<string, {
@@ -14,42 +14,215 @@ const activeUserSessions = new Map<string, {
   deviceName?: string;
 }>();
 
-async function sendVerificationEmail(email: string, code: string): Promise<boolean> {
-  const host = process.env.SMTP_HOST || 'smtp.gmail.com';
-  const port = process.env.SMTP_PORT || '587';
-  const user = process.env.SMTP_USER || 'adam.atooun@gmail.com';
-  const pass = process.env.SMTP_PASS || 'yvgaoynlnpiklwrg';
-  let from = process.env.SMTP_FROM || 'Systro Rescue Network <adam.atooun@gmail.com>';
+// Signing secret for server-issued Bearer tokens (in-memory fallback if SESSION_SECRET is unset)
+const SESSION_SIGNING_SECRET = process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+const revokedTokens = new Map<string, number>(); // jti -> expiresAt
 
-  if (from && !from.includes('<') && user && user.includes('@')) {
+// Rate limiting map (key -> { count, resetAt })
+const rateLimitStore = new Map<string, { count: number; resetAt: number }>();
+function checkRateLimit(key: string, maxRequests: number, windowMs: number): boolean {
+  const now = Date.now();
+  const entry = rateLimitStore.get(key);
+  if (!entry || now > entry.resetAt) {
+    rateLimitStore.set(key, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  if (entry.count >= maxRequests) {
+    return false;
+  }
+  entry.count += 1;
+  return true;
+}
+
+// Admin credential persistence (stores ONLY salted scrypt hash when claimed in first-run setup; env ADMIN_PASSCODE overrides)
+const ADMIN_CRED_FILE = path.join(process.cwd(), 'data', 'admin_credential.json');
+interface StoredAdminCred {
+  salt: string;
+  hash: string;
+  updatedAt: string;
+}
+let claimedAdminCred: StoredAdminCred | null = null;
+
+function loadClaimedAdminCred() {
+  try {
+    if (fs.existsSync(ADMIN_CRED_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(ADMIN_CRED_FILE, 'utf8'));
+      if (parsed && typeof parsed.salt === 'string' && typeof parsed.hash === 'string') {
+        claimedAdminCred = parsed;
+      }
+    }
+  } catch (err) {
+    console.warn('Notice loading admin credential metadata:', err);
+  }
+}
+loadClaimedAdminCred();
+
+function saveClaimedAdminCred(cred: StoredAdminCred) {
+  const dir = path.dirname(ADMIN_CRED_FILE);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(ADMIN_CRED_FILE, JSON.stringify(cred, null, 2), 'utf8');
+  claimedAdminCred = cred;
+}
+
+function hashPasscode(passcode: string): StoredAdminCred {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(passcode, salt, 64).toString('hex');
+  return { salt, hash, updatedAt: new Date().toISOString() };
+}
+
+function verifyPasscodeHash(passcode: string, cred: StoredAdminCred): boolean {
+  try {
+    const derived = crypto.scryptSync(passcode, cred.salt, 64);
+    const expected = Buffer.from(cred.hash, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+
+function timingSafeStringEqual(a: string, b: string): boolean {
+  const digestA = crypto.createHash('sha256').update(a).digest();
+  const digestB = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(digestA, digestB);
+}
+
+interface AuthPayload {
+  role: 'admin' | 'user';
+  sub: string;
+  sid?: string;
+  jti: string;
+  exp: number;
+}
+
+function signAuthToken(payload: Omit<AuthPayload, 'jti'>): { token: string; expiresAt: number } {
+  const fullPayload: AuthPayload = {
+    ...payload,
+    jti: crypto.randomBytes(16).toString('hex'),
+  };
+  const body = Buffer.from(JSON.stringify(fullPayload)).toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SIGNING_SECRET).update(body).digest('base64url');
+  return { token: `${body}.${sig}`, expiresAt: fullPayload.exp };
+}
+
+function verifyAuthToken(token: string | undefined | null): AuthPayload | null {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
+  try {
+    const expectedSig = crypto.createHmac('sha256', SESSION_SIGNING_SECRET).update(body).digest('base64url');
+    if (!timingSafeStringEqual(sig, expectedSig)) return null;
+    const decoded = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as AuthPayload;
+    if (!decoded || typeof decoded.exp !== 'number' || Date.now() > decoded.exp) return null;
+    if (revokedTokens.has(decoded.jti)) return null;
+    if (decoded.role !== 'admin' && decoded.role !== 'user') return null;
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+
+function extractBearerToken(req: express.Request): string | null {
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+    return authHeader.slice(7).trim();
+  }
+  return null;
+}
+
+function getAuthContext(req: express.Request): AuthPayload | null {
+  return verifyAuthToken(extractBearerToken(req));
+}
+
+function requireAdmin(req: express.Request, res: express.Response, next: express.NextFunction) {
+  const auth = getAuthContext(req);
+  if (!auth) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  if (auth.role !== 'admin') {
+    res.status(403).json({ error: 'Administrator privileges required' });
+    return;
+  }
+  (req as any).auth = auth;
+  next();
+}
+
+function requireSession(req: express.Request, res: express.Response, next: express.NextFunction) {
+  const auth = getAuthContext(req);
+  if (!auth) {
+    res.status(401).json({ error: 'Active authenticated session required' });
+    return;
+  }
+  (req as any).auth = auth;
+  next();
+}
+
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeHttpUrl(rawUrl: unknown, fallback = 'https://systro.live'): string {
+  try {
+    const parsed = new URL(String(rawUrl || fallback));
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.origin;
+    }
+  } catch {
+    // fallback
+  }
+  return fallback;
+}
+
+function isSmtpConfigured(): { configured: boolean; host: string; port: string; user: string; pass: string; from: string } {
+  const host = (process.env.SMTP_HOST || '').trim();
+  const port = (process.env.SMTP_PORT || '587').trim();
+  const user = (process.env.SMTP_USER || '').trim();
+  const pass = (process.env.SMTP_PASS || '').trim();
+  let from = (process.env.SMTP_FROM || '').trim();
+
+  if (!from && user) {
+    from = `Systro Rescue Network <${user}>`;
+  } else if (from && !from.includes('<') && user && user.includes('@')) {
     from = `${from} <${user}>`;
   }
 
-  const isPlaceholderUser = /[\u0600-\u06FF]/.test(user || '') || (user && (user.includes('البريد') || user.includes('المرسل')));
-  const isPlaceholderPass = /[\u0600-\u06FF]/.test(pass || '') || (pass && (pass.includes('كلمة') || pass.includes('مرور')));
+  const isPlaceholderUser = /[\u0600-\u06FF]/.test(user) || user.includes('البريد') || user.includes('المرسل');
+  const isPlaceholderPass = /[\u0600-\u06FF]/.test(pass) || pass.includes('كلمة') || pass.includes('مرور');
 
-  if (!host || !user || !pass || isPlaceholderUser || isPlaceholderPass) {
-    console.warn("SMTP configuration is incomplete or contains placeholders. Verification code printed to console instead.");
-    console.log(`[SMTP SIMULATOR] Verification code for ${email} is: ${code}`);
-    return false; // Not sent via real SMTP, simulated instead
+  const configured = Boolean(host && user && pass && !isPlaceholderUser && !isPlaceholderPass);
+  return { configured, host, port, user, pass, from: from || 'Systro Rescue Network <no-reply@systro.live>' };
+}
+
+async function sendVerificationEmail(email: string, code: string): Promise<{ ok: boolean; error?: string }> {
+  const smtp = isSmtpConfigured();
+
+  if (!smtp.configured) {
+    return { ok: false, error: 'SMTP configuration is missing on the server' };
   }
 
   try {
     const transporter = nodemailer.createTransport({
-      host,
-      port: Number(port) || 587,
-      secure: Number(port) === 465,
-      auth: { user, pass },
+      host: smtp.host,
+      port: Number(smtp.port) || 587,
+      secure: Number(smtp.port) === 465,
+      auth: { user: smtp.user, pass: smtp.pass },
       tls: {
         rejectUnauthorized: false
       },
-      connectionTimeout: 10000, // 10 seconds max to connect
-      greetingTimeout: 10000,   // 10 seconds max to greet
-      socketTimeout: 15000      // 15 seconds socket inactivity
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 15000
     });
 
     await transporter.sendMail({
-      from,
+      from: smtp.from,
       to: email,
       subject: 'رمز التحقق الخاص بك لشبكة سيسترو | Systro Verification Code',
       text: `أهلاً بك في شبكة سيسترو للإنقاذ الطارئ. رمز التحقق الخاص بك هو: ${code}. هذا الرمز صالح لمدة 10 دقائق.`,
@@ -65,7 +238,7 @@ async function sendVerificationEmail(email: string, code: string): Promise<boole
               لقد طلبت تسجيل الدخول إلى بوابة سيسترو الآمنة. يرجى استخدام رمز التحقق المؤقت التالي لإتمام العملية:
             </p>
             <div style="background-color: #F1F5F9; padding: 15px; border-radius: 8px; text-align: center; font-size: 24px; font-weight: bold; letter-spacing: 6px; color: #D97706; margin: 20px 0; font-family: monospace;">
-              ${code}
+              ${escapeHtml(code)}
             </div>
             <p style="color: #64748B; font-size: 11px;">
               * هذا الرمز صالح لمدة 10 دقائق فقط. إذا لم تكن أنت من طلب هذا الرمز، يمكنك تجاهل هذا البريد بأمان.
@@ -77,76 +250,188 @@ async function sendVerificationEmail(email: string, code: string): Promise<boole
         </div>
       `
     });
-    return true;
-  } catch (error) {
-    console.error("Error sending real SMTP email:", error);
-    return false;
+    return { ok: true };
+  } catch (error: any) {
+    console.error("Error sending SMTP email:", error?.message || 'Unknown error');
+    return { ok: false, error: 'SMTP dispatch failed' };
   }
 }
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   const PORT = process.env.PORT || 3000;
 
-  // Permissive CORS middleware for cross-device & iframe support
+  // Origin-validated CORS middleware (no wildcard on authenticated routes)
   app.use((req, res, next) => {
-    res.header('Access-Control-Allow-Origin', '*');
-    res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization');
-    res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+    const origin = req.headers.origin;
+    const forwardedHost = (req.headers['x-forwarded-host'] as string) || req.headers.host || '';
+    const allowedAppOrigin = process.env.APP_URL ? sanitizeHttpUrl(process.env.APP_URL, '') : '';
+
+    if (origin) {
+      let allowed = false;
+      try {
+        const parsedOrigin = new URL(origin);
+        const hostNoPort = forwardedHost.split(',')[0].trim().split(':')[0];
+        if (
+          parsedOrigin.hostname === hostNoPort ||
+          parsedOrigin.hostname === 'localhost' ||
+          parsedOrigin.hostname === '127.0.0.1' ||
+          parsedOrigin.hostname === 'systro.live' ||
+          parsedOrigin.hostname.endsWith('.systro.live') ||
+          parsedOrigin.hostname.endsWith('.run.app') ||
+          (allowedAppOrigin && origin === allowedAppOrigin)
+        ) {
+          allowed = true;
+        }
+      } catch {
+        allowed = false;
+      }
+
+      if (allowed) {
+        res.header('Access-Control-Allow-Origin', origin);
+        res.header('Vary', 'Origin');
+        res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization');
+        res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+      }
+    }
+
     if (req.method === 'OPTIONS') {
-      return res.sendStatus(200);
+      return res.sendStatus(204);
     }
     next();
   });
 
   // Body parser middleware for JSON payloads
-  app.use(express.json());
+  app.use(express.json({ limit: '1mb' }));
 
   // Serve API or health check routes first
   app.get('/api/health', (req, res) => {
     res.json({ status: 'ok' });
   });
 
+  // --- ADMIN SERVER-SIDE AUTHENTICATION ---
+  app.get('/api/admin/auth-status', (req, res) => {
+    const envPass = (process.env.ADMIN_PASSCODE || '').trim();
+    const auth = getAuthContext(req);
+    res.json({
+      configuredByEnv: Boolean(envPass),
+      claimed: Boolean(claimedAdminCred),
+      requiresSetup: !envPass && !claimedAdminCred,
+      authenticated: Boolean(auth && auth.role === 'admin')
+    });
+  });
+
+  app.post('/api/admin/setup', (req, res) => {
+    const clientIp = req.ip || 'unknown';
+    if (!checkRateLimit(`admin-setup:${clientIp}`, 10, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many setup attempts. Try again later.' });
+      return;
+    }
+
+    const envPass = (process.env.ADMIN_PASSCODE || '').trim();
+    if (envPass || claimedAdminCred) {
+      res.status(403).json({ error: 'Administrator credentials are already configured.' });
+      return;
+    }
+
+    const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode.trim() : '';
+    if (passcode.length < 8) {
+      res.status(400).json({ error: 'Passcode must be at least 8 characters long.' });
+      return;
+    }
+
+    const cred = hashPasscode(passcode);
+    saveClaimedAdminCred(cred);
+
+    const { token, expiresAt } = signAuthToken({
+      role: 'admin',
+      sub: 'admin',
+      exp: Date.now() + 4 * 60 * 60 * 1000
+    });
+
+    res.json({ success: true, token, expiresAt });
+  });
+
+  app.post('/api/admin/login', (req, res) => {
+    const clientIp = req.ip || 'unknown';
+    if (!checkRateLimit(`admin-login:${clientIp}`, 10, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many login attempts. Please wait 15 minutes.' });
+      return;
+    }
+
+    const envPass = (process.env.ADMIN_PASSCODE || '').trim();
+    if (!envPass && !claimedAdminCred) {
+      res.status(400).json({ requiresSetup: true, error: 'Admin passcode not set up yet.' });
+      return;
+    }
+
+    const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode.trim() : '';
+    if (!passcode) {
+      res.status(400).json({ error: 'Passcode is required.' });
+      return;
+    }
+
+    const isValid = envPass
+      ? timingSafeStringEqual(passcode, envPass)
+      : (claimedAdminCred ? verifyPasscodeHash(passcode, claimedAdminCred) : false);
+
+    if (!isValid) {
+      res.status(401).json({ error: 'Incorrect administrator passcode.' });
+      return;
+    }
+
+    const { token, expiresAt } = signAuthToken({
+      role: 'admin',
+      sub: 'admin',
+      exp: Date.now() + 4 * 60 * 60 * 1000
+    });
+
+    res.json({ success: true, token, expiresAt });
+  });
+
+  app.post('/api/admin/logout', (req, res) => {
+    const auth = getAuthContext(req);
+    if (auth) {
+      revokedTokens.set(auth.jti, auth.exp);
+    }
+    res.json({ success: true });
+  });
+
   // POST endpoint to send OTP
   app.post('/api/send-otp', async (req, res) => {
-    const { email } = req.body;
-    if (!email || !email.includes('@')) {
+    const { email } = req.body || {};
+    if (!email || typeof email !== 'string' || !email.includes('@')) {
       res.status(400).json({ error: req.headers['accept-language']?.includes('ar') ? 'يرجى إدخال بريد إلكتروني صحيح' : 'Please provide a valid email address' });
       return;
     }
 
     const normalizedEmail = email.trim().toLowerCase();
-    
-    // Check if SMTP is configured before proceeding
-    const host = process.env.SMTP_HOST || 'smtp.gmail.com';
-    const user = process.env.SMTP_USER || 'adam.atooun@gmail.com';
-    const pass = process.env.SMTP_PASS || 'yvgaoynlnpiklwrg';
+    if (!checkRateLimit(`otp:${normalizedEmail}`, 5, 10 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many verification code requests. Please try again later.' });
+      return;
+    }
 
-    const isPlaceholderUser = /[\u0600-\u06FF]/.test(user || '') || (user && (user.includes('البريد') || user.includes('المرسل')));
-    const isPlaceholderPass = /[\u0600-\u06FF]/.test(pass || '') || (pass && (pass.includes('كلمة') || pass.includes('مرور')));
-
-    const code = Math.floor(100000 + Math.random() * 900000).toString(); // 6 digits
-
-    // Save in memory store
-    otpStore.set(normalizedEmail, {
-      code,
-      expiresAt: Date.now() + 10 * 60 * 1000 // 10 minutes from now
-    });
-
-    if (!host || !user || !pass || isPlaceholderUser || isPlaceholderPass) {
-      console.error(`[EMAIL OTP VERIFICATION] SMTP not configured. Tried to send code to ${normalizedEmail}`);
-      res.status(400).json({ 
-        error: 'خادم البريد SMTP غير مهيأ بعد أو يحتوي على قيم افتراضية. يرجى تهيئة إعدادات SMTP لإرسال الرموز الحقيقية.' 
+    const smtp = isSmtpConfigured();
+    if (!smtp.configured) {
+      res.status(503).json({
+        error: 'خادم البريد SMTP غير مهيأ على الخادم. يرجى تهيئة متغيرات البيئة SMTP_HOST و SMTP_USER و SMTP_PASS.'
       });
       return;
     }
 
-    const sent = await sendVerificationEmail(normalizedEmail, code);
+    const code = crypto.randomInt(100000, 999999).toString();
+    otpStore.set(normalizedEmail, {
+      code,
+      expiresAt: Date.now() + 10 * 60 * 1000,
+      attempts: 0
+    });
 
-    if (!sent) {
-      console.error(`[EMAIL OTP VERIFICATION] SMTP dispatch failed for ${normalizedEmail}`);
-      res.status(500).json({ 
-        error: 'فشل إرسال رمز التحقق إلى بريدك الإلكتروني. يرجى مراجعة إعدادات الـ SMTP وبيانات الاتصال.' 
+    const result = await sendVerificationEmail(normalizedEmail, code);
+    if (!result.ok) {
+      otpStore.delete(normalizedEmail);
+      res.status(500).json({
+        error: 'فشل إرسال رمز التحقق إلى بريدك الإلكتروني. يرجى مراجعة إعدادات الـ SMTP.'
       });
       return;
     }
@@ -160,7 +445,7 @@ async function startServer() {
 
   // POST endpoint to verify OTP
   app.post('/api/verify-otp', (req, res) => {
-    const { email, code, otp } = req.body;
+    const { email, code, otp } = req.body || {};
     const rawCode = code || otp;
 
     if (!email || !rawCode) {
@@ -168,9 +453,8 @@ async function startServer() {
       return;
     }
 
-    const normalizedEmail = email.trim().toLowerCase();
+    const normalizedEmail = String(email).trim().toLowerCase();
     const enteredCode = String(rawCode).trim();
-
     const saved = otpStore.get(normalizedEmail);
 
     if (!saved) {
@@ -184,30 +468,38 @@ async function startServer() {
       return;
     }
 
-    if (saved.code !== enteredCode) {
+    if (!timingSafeStringEqual(saved.code, enteredCode)) {
+      saved.attempts += 1;
+      if (saved.attempts >= 5) {
+        otpStore.delete(normalizedEmail);
+      }
       res.status(400).json({ error: 'Incorrect verification code.' });
       return;
     }
 
-    // Success! Clear OTP code from memory store
     otpStore.delete(normalizedEmail);
-    res.json({ success: true });
+    const { token, expiresAt } = signAuthToken({
+      role: 'user',
+      sub: normalizedEmail,
+      exp: Date.now() + 24 * 60 * 60 * 1000
+    });
+    res.json({ success: true, token, expiresAt });
   });
 
   // Multi-user & Concurrent Session API Endpoints with Single-Device Lock
   app.post('/api/user-session/login', (req, res) => {
-    const { email, sessionId, forceOverride, deviceName } = req.body;
+    const { email, sessionId, forceOverride, deviceName } = req.body || {};
     if (!email || !sessionId) {
       res.status(400).json({ error: 'email and sessionId are required' });
       return;
     }
 
-    const cleanEmail = email.trim().toLowerCase();
+    const cleanEmail = String(email).trim().toLowerCase();
+    const cleanSessionId = String(sessionId).trim();
     const existing = activeUserSessions.get(cleanEmail);
     const now = Date.now();
 
-    // Single Device Session Check for specific account emails
-    if (existing && existing.sessionId !== sessionId && (now - existing.lastActive < 45000)) {
+    if (existing && existing.sessionId !== cleanSessionId && (now - existing.lastActive < 45000)) {
       if (!forceOverride) {
         res.json({
           success: false,
@@ -221,12 +513,19 @@ async function startServer() {
     }
 
     activeUserSessions.set(cleanEmail, {
-      sessionId,
+      sessionId: cleanSessionId,
       lastActive: now,
-      deviceName: deviceName || 'Device'
+      deviceName: typeof deviceName === 'string' ? deviceName.slice(0, 60) : 'Device'
     });
 
-    res.json({ success: true, conflict: false, activeSessionId: sessionId });
+    const { token, expiresAt } = signAuthToken({
+      role: 'user',
+      sub: cleanEmail,
+      sid: cleanSessionId,
+      exp: now + 24 * 60 * 60 * 1000
+    });
+
+    res.json({ success: true, conflict: false, activeSessionId: cleanSessionId, token, expiresAt });
   });
 
   // Global persistent store for rescue requests cross-device synchronization
@@ -349,55 +648,130 @@ async function startServer() {
     res.json({ success: true, count: list.length, requests: list });
   });
 
-  // POST /api/requests (create or full update)
-  app.post('/api/requests', (req, res) => {
-    const { request, requests } = req.body;
+  // POST /api/requests (create or update - authenticated)
+  app.post('/api/requests', requireSession, (req, res) => {
+    const auth = (req as any).auth as AuthPayload;
+    const { request, requests } = req.body || {};
+
+    const attachOwnership = (item: any) => {
+      if (!item || typeof item !== 'object' || !item.id) return null;
+      const existing = globalRescueRequestsMap.get(item.id);
+      if (existing && auth.role !== 'admin') {
+        const isOwner =
+          (existing.ownerSessionId && auth.sid && existing.ownerSessionId === auth.sid) ||
+          (existing.requestedBy && existing.requestedBy.toLowerCase() === auth.sub.toLowerCase());
+        if (!isOwner) return null;
+      }
+      return {
+        ...item,
+        ownerSessionId: existing?.ownerSessionId || auth.sid || item.sessionId,
+        requestedBy: existing?.requestedBy || (auth.role === 'admin' ? item.requestedBy : auth.sub)
+      };
+    };
+
     if (requests && Array.isArray(requests)) {
       requests.forEach(r => {
-        if (r && r.id) {
-          globalRescueRequestsMap.set(r.id, r);
-        }
+        const secured = attachOwnership(r);
+        if (secured) globalRescueRequestsMap.set(secured.id, secured);
       });
     } else if (request && request.id) {
-      globalRescueRequestsMap.set(request.id, request);
+      const secured = attachOwnership(request);
+      if (!secured) {
+        res.status(403).json({ error: 'Not authorized to modify this request' });
+        return;
+      }
+      globalRescueRequestsMap.set(secured.id, secured);
     } else if (req.body && req.body.id) {
-      globalRescueRequestsMap.set(req.body.id, req.body);
+      const secured = attachOwnership(req.body);
+      if (!secured) {
+        res.status(403).json({ error: 'Not authorized to modify this request' });
+        return;
+      }
+      globalRescueRequestsMap.set(secured.id, secured);
     }
     saveRequestsToFile();
     const list = Array.from(globalRescueRequestsMap.values());
     res.json({ success: true, count: list.length, requests: list });
   });
 
-  // POST /api/requests/update (partial update of a request)
-  app.post('/api/requests/update', (req, res) => {
-    const { id, updates } = req.body;
+  // POST /api/requests/update (partial update - authenticated)
+  app.post('/api/requests/update', requireSession, (req, res) => {
+    const auth = (req as any).auth as AuthPayload;
+    const { id, updates } = req.body || {};
+    if (!id || typeof id !== 'string') {
+      res.status(400).json({ error: 'Request ID is required' });
+      return;
+    }
+    if (!updates || typeof updates !== 'object') {
+      res.status(400).json({ error: 'Updates object is required' });
+      return;
+    }
+
+    const sanitizedUpdates = { ...updates };
+    delete sanitizedUpdates.ownerSessionId;
+    if (auth.role !== 'admin') {
+      delete sanitizedUpdates.requestedBy;
+    }
+
+    const existing = globalRescueRequestsMap.get(id);
+    if (existing) {
+      const isOwner =
+        (existing.ownerSessionId && auth.sid && existing.ownerSessionId === auth.sid) ||
+        (existing.requestedBy && existing.requestedBy.toLowerCase() === auth.sub.toLowerCase());
+      const isTechAction = auth.role === 'user' && (
+        sanitizedUpdates.status === 'accepted' ||
+        sanitizedUpdates.status === 'arrived' ||
+        sanitizedUpdates.status === 'completed' ||
+        sanitizedUpdates.selectedTechnicianId
+      );
+      if (auth.role !== 'admin' && !isOwner && !isTechAction) {
+        res.status(403).json({ error: 'Forbidden: insufficient permissions to update request' });
+        return;
+      }
+      const updated = { ...existing, ...sanitizedUpdates };
+      globalRescueRequestsMap.set(id, updated);
+      saveRequestsToFile();
+      res.json({ success: true, request: updated });
+    } else {
+      const newObj = {
+        id,
+        ...sanitizedUpdates,
+        ownerSessionId: auth.sid,
+        requestedBy: auth.sub
+      };
+      globalRescueRequestsMap.set(id, newObj);
+      saveRequestsToFile();
+      res.json({ success: true, request: newObj });
+    }
+  });
+
+  // DELETE /api/requests/:id (admin or verified owner only)
+  app.delete('/api/requests/:id', requireSession, (req, res) => {
+    const auth = (req as any).auth as AuthPayload;
+    const { id } = req.params;
     if (!id) {
       res.status(400).json({ error: 'Request ID is required' });
       return;
     }
-    const existing = globalRescueRequestsMap.get(id);
-    if (existing) {
-      const updated = { ...existing, ...updates };
-      globalRescueRequestsMap.set(id, updated);
-      saveRequestsToFile();
-      res.json({ success: true, request: updated });
-    } else if (updates) {
-      const newObj = { id, ...updates };
-      globalRescueRequestsMap.set(id, newObj);
-      saveRequestsToFile();
-      res.json({ success: true, request: newObj });
-    } else {
-      res.status(404).json({ error: 'Request not found' });
-    }
-  });
 
-  // DELETE /api/requests/:id
-  app.delete('/api/requests/:id', (req, res) => {
-    const { id } = req.params;
-    if (id) {
-      globalRescueRequestsMap.delete(id);
-      saveRequestsToFile();
+    const existing = globalRescueRequestsMap.get(id);
+    if (!existing) {
+      res.status(404).json({ error: 'Request not found' });
+      return;
     }
+
+    const isOwner =
+      (existing.ownerSessionId && auth.sid && existing.ownerSessionId === auth.sid) ||
+      (existing.sessionId && auth.sid && existing.sessionId === auth.sid) ||
+      (existing.requestedBy && existing.requestedBy.toLowerCase() === auth.sub.toLowerCase());
+
+    if (auth.role !== 'admin' && !isOwner) {
+      res.status(403).json({ error: 'Forbidden: only the request owner or administrator can delete this request' });
+      return;
+    }
+
+    globalRescueRequestsMap.delete(id);
+    saveRequestsToFile();
     res.json({ success: true });
   });
 
@@ -411,8 +785,8 @@ async function startServer() {
     res.json({ success: true, count: list.length, bids: list });
   });
 
-  app.post('/api/bids', (req, res) => {
-    const { bid } = req.body;
+  app.post('/api/bids', requireSession, (req, res) => {
+    const { bid } = req.body || {};
     if (bid && bid.id) {
       globalBidsMap.set(bid.id, bid);
       saveBidsToFile();
@@ -431,8 +805,8 @@ async function startServer() {
     res.json({ success: true, count: list.length, chats: list });
   });
 
-  app.post('/api/chats', (req, res) => {
-    const { chat } = req.body;
+  app.post('/api/chats', requireSession, (req, res) => {
+    const { chat } = req.body || {};
     if (chat && chat.id) {
       globalChatsMap.set(chat.id, chat);
       saveChatsToFile();
@@ -551,9 +925,9 @@ async function startServer() {
     res.json({ success: true, count: valid.length, messages: valid });
   });
 
-  // POST /api/public-group-chat
-  app.post('/api/public-group-chat', (req, res) => {
-    const { message } = req.body;
+  // POST /api/public-group-chat (authenticated)
+  app.post('/api/public-group-chat', requireSession, (req, res) => {
+    const { message } = req.body || {};
     if (message && (message.id || message.createdTime)) {
       const key = message.id || `msg_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
       globalPublicGroupChatMessages.set(key, { ...message, id: key });
@@ -564,33 +938,115 @@ async function startServer() {
     res.json({ success: true, count: valid.length, messages: valid });
   });
 
-  // GET /api/private-chat
-  app.get('/api/private-chat', (req, res) => {
-    const { chatId, userIdentifier } = req.query;
+  // GET /api/private-chat (authenticated participant or admin)
+  app.get('/api/private-chat', requireSession, (req, res) => {
+    const auth = (req as any).auth as AuthPayload;
+    const { chatId, userIdentifier, participant1, participant2 } = req.query;
     const all = filter24HoursServer(Array.from(globalPrivateChatMessages.values()));
-    
+    const selfClean = auth.sub.trim().toLowerCase();
+    const selfSanitized = selfClean.replace(/[^a-z0-9]/g, '_');
+
+    const matchesSelfChatId = (targetChatLower: string) => {
+      if (!targetChatLower) return false;
+      if (targetChatLower === selfClean || targetChatLower === selfSanitized) return true;
+      if (selfSanitized.length >= 3) {
+        return (
+          targetChatLower.startsWith(`dm_${selfSanitized}_`) ||
+          targetChatLower.endsWith(`_${selfSanitized}`) ||
+          targetChatLower.includes(`_${selfSanitized}_`)
+        );
+      }
+      return false;
+    };
+
     let filtered = all;
-    if (chatId) {
-      filtered = all.filter(m => m.chatId === chatId);
+    if (participant1 || participant2) {
+      const p1 = String(participant1 || '').trim().toLowerCase();
+      const p2 = String(participant2 || '').trim().toLowerCase();
+      if (auth.role !== 'admin' && selfClean !== p1 && selfClean !== p2) {
+        res.status(403).json({ error: 'Forbidden: cannot access another user private chat' });
+        return;
+      }
+      filtered = all.filter(m => {
+        const s = String(m.senderEmail || m.senderName || '').trim().toLowerCase();
+        const r = String(m.recipientEmail || m.recipientName || '').trim().toLowerCase();
+        if (p1 && p2) {
+          return (s === p1 && r === p2) || (s === p2 && r === p1);
+        }
+        const target = p1 || p2;
+        return s === target || r === target;
+      });
+    } else if (chatId) {
+      const targetChatId = String(chatId).trim();
+      const targetChatLower = targetChatId.toLowerCase();
+      filtered = all.filter(m => m.chatId === targetChatId);
+      if (auth.role !== 'admin') {
+        const isParticipantInMsgs = filtered.some(m =>
+          (m.senderEmail && m.senderEmail.trim().toLowerCase() === selfClean) ||
+          (m.recipientEmail && m.recipientEmail.trim().toLowerCase() === selfClean)
+        );
+        const isParticipantInChatId = matchesSelfChatId(targetChatLower);
+        if (!isParticipantInMsgs && !isParticipantInChatId) {
+          res.status(403).json({ error: 'Forbidden: cannot access another user private chat' });
+          return;
+        }
+      }
     } else if (userIdentifier) {
-      const userClean = String(userIdentifier).toLowerCase();
-      filtered = all.filter(m => 
-        (m.senderEmail && m.senderEmail.toLowerCase() === userClean) ||
-        (m.senderName && m.senderName.toLowerCase() === userClean) ||
-        (m.recipientEmail && m.recipientEmail.toLowerCase() === userClean) ||
-        (m.recipientName && m.recipientName.toLowerCase() === userClean)
+      const userClean = String(userIdentifier).trim().toLowerCase();
+      if (auth.role !== 'admin' && selfClean !== userClean) {
+        res.status(403).json({ error: 'Forbidden: cannot access another user private chat history' });
+        return;
+      }
+      filtered = all.filter(m =>
+        (m.senderEmail && m.senderEmail.trim().toLowerCase() === userClean) ||
+        (m.recipientEmail && m.recipientEmail.trim().toLowerCase() === userClean)
+      );
+    } else if (auth.role !== 'admin') {
+      filtered = all.filter(m =>
+        (m.senderEmail && m.senderEmail.trim().toLowerCase() === selfClean) ||
+        (m.recipientEmail && m.recipientEmail.trim().toLowerCase() === selfClean)
       );
     }
     filtered.sort((a, b) => (a.createdTime || 0) - (b.createdTime || 0));
     res.json({ success: true, count: filtered.length, messages: filtered });
   });
 
-  // POST /api/private-chat
-  app.post('/api/private-chat', (req, res) => {
-    const { message } = req.body;
+  // POST /api/private-chat (authenticated)
+  app.post('/api/private-chat', requireSession, (req, res) => {
+    const auth = (req as any).auth as AuthPayload;
+    const { message } = req.body || {};
     if (message && message.chatId) {
+      const selfClean = auth.sub.trim().toLowerCase();
+      const selfSanitized = selfClean.replace(/[^a-z0-9]/g, '_');
+      if (auth.role !== 'admin') {
+        if (message.senderEmail && String(message.senderEmail).trim().toLowerCase() !== selfClean) {
+          res.status(403).json({ error: 'Forbidden: sender identity mismatch' });
+          return;
+        }
+        const targetChatLower = String(message.chatId).trim().toLowerCase();
+        const existingMsgs = Array.from(globalPrivateChatMessages.values()).filter(m => m.chatId === message.chatId);
+        const isExistingParticipant = existingMsgs.some(m =>
+          (m.senderEmail && m.senderEmail.trim().toLowerCase() === selfClean) ||
+          (m.recipientEmail && m.recipientEmail.trim().toLowerCase() === selfClean)
+        );
+        const isChatIdParticipant =
+          targetChatLower === selfClean ||
+          (selfSanitized.length >= 3 && (
+            targetChatLower.startsWith(`dm_${selfSanitized}_`) ||
+            targetChatLower.endsWith(`_${selfSanitized}`) ||
+            targetChatLower.includes(`_${selfSanitized}_`)
+          ));
+        if (targetChatLower.startsWith('dm_') && !isExistingParticipant && !isChatIdParticipant) {
+          res.status(403).json({ error: 'Forbidden: cannot post to another user private chat' });
+          return;
+        }
+      }
       const key = message.id || `pmsg_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-      const newMsgObj = { ...message, id: key };
+      const newMsgObj = {
+        ...message,
+        id: key,
+        senderEmail: auth.role === 'admin' ? message.senderEmail : (message.senderEmail || auth.sub)
+      };
       globalPrivateChatMessages.set(key, newMsgObj);
       savePrivateChatToFile();
 
@@ -604,63 +1060,107 @@ async function startServer() {
   });
 
   app.post('/api/user-session/heartbeat', (req, res) => {
-    const { email, sessionId } = req.body;
+    const { email, sessionId } = req.body || {};
     if (!email || !sessionId) {
       res.status(400).json({ error: 'email and sessionId are required' });
       return;
     }
 
-    const cleanEmail = email.trim().toLowerCase();
+    const cleanEmail = String(email).trim().toLowerCase();
+    const cleanSessionId = String(sessionId).trim();
     const existing = activeUserSessions.get(cleanEmail);
     const now = Date.now();
+    const auth = getAuthContext(req);
+    const isSelfGuest = cleanEmail === `guest_${cleanSessionId}@systro.live`.toLowerCase();
+    const hasValidAuth = Boolean(auth && (auth.role === 'admin' || (auth.sub.toLowerCase() === cleanEmail && (!auth.sid || auth.sid === cleanSessionId))));
 
     if (!existing) {
-      activeUserSessions.set(cleanEmail, { sessionId, lastActive: now });
+      if (!isSelfGuest && !hasValidAuth) {
+        res.status(401).json({ active: false, requiresAuth: true, error: 'Authenticated session required' });
+        return;
+      }
+      activeUserSessions.set(cleanEmail, { sessionId: cleanSessionId, lastActive: now });
+      if (isSelfGuest && !hasValidAuth) {
+        const { token, expiresAt } = signAuthToken({
+          role: 'user',
+          sub: cleanEmail,
+          sid: cleanSessionId,
+          exp: now + 24 * 60 * 60 * 1000
+        });
+        res.json({ active: true, token, expiresAt });
+        return;
+      }
       res.json({ active: true });
       return;
     }
 
-    if (existing.sessionId !== sessionId) {
-      res.json({ active: false, kickedOut: true, currentActiveSessionId: existing.sessionId });
+    if (existing.sessionId !== cleanSessionId) {
+      res.json({ active: false, kickedOut: true });
+      return;
+    }
+
+    if (!isSelfGuest && !hasValidAuth) {
+      res.status(401).json({ active: false, requiresAuth: true, error: 'Bearer token required' });
       return;
     }
 
     existing.lastActive = now;
     activeUserSessions.set(cleanEmail, existing);
+
+    if (isSelfGuest && !hasValidAuth) {
+      const { token, expiresAt } = signAuthToken({
+        role: 'user',
+        sub: cleanEmail,
+        sid: cleanSessionId,
+        exp: now + 24 * 60 * 60 * 1000
+      });
+      res.json({ active: true, token, expiresAt });
+      return;
+    }
     res.json({ active: true });
   });
 
   app.post('/api/user-session/logout', (req, res) => {
-    const { email } = req.body;
+    const { email, sessionId } = req.body || {};
+    const auth = getAuthContext(req);
+    if (auth) {
+      revokedTokens.set(auth.jti, auth.exp);
+    }
     if (email) {
       const cleanEmail = String(email).trim().toLowerCase();
-      activeUserSessions.delete(cleanEmail);
+      const existing = activeUserSessions.get(cleanEmail);
+      if (existing && (existing.sessionId === sessionId || (auth && (auth.role === 'admin' || auth.sub.toLowerCase() === cleanEmail)))) {
+        activeUserSessions.delete(cleanEmail);
+      }
     }
     res.json({ success: true });
   });
 
-  // Dynamic Twilio SMS configuration store
+  // Dynamic Twilio SMS configuration store (admin-only updates, reads from process.env by default)
   let dynamicSmsConfig = {
     accountSid: process.env.TWILIO_ACCOUNT_SID || '',
     authToken: process.env.TWILIO_AUTH_TOKEN || '',
     fromPhone: process.env.TWILIO_PHONE_NUMBER || ''
   };
 
-  // POST endpoint to save SMS Gateway configuration
-  app.post('/api/save-sms-config', (req, res) => {
-    const { accountSid, authToken, fromPhone } = req.body;
+  // POST endpoint to save SMS Gateway configuration (Admin Only)
+  app.post('/api/save-sms-config', requireAdmin, (req, res) => {
+    const { accountSid, authToken, fromPhone } = req.body || {};
+    if (!accountSid || !authToken || !fromPhone) {
+      res.status(400).json({ error: 'Account SID, Auth Token, and sender phone are required.' });
+      return;
+    }
     dynamicSmsConfig = {
-      accountSid: (accountSid || '').trim(),
-      authToken: (authToken || '').trim(),
-      fromPhone: (fromPhone || '').trim()
+      accountSid: String(accountSid).trim(),
+      authToken: String(authToken).trim(),
+      fromPhone: String(fromPhone).trim()
     };
-    console.log('[SMS GATEWAY] Updated dynamic SMS config');
     res.json({ success: true, message: 'SMS Gateway configuration updated' });
   });
 
-  // POST endpoint to test real SMS dispatch
-  app.post('/api/test-sms', async (req, res) => {
-    const { testPhone } = req.body;
+  // POST endpoint to test real SMS dispatch (Admin Only)
+  app.post('/api/test-sms', requireAdmin, async (req, res) => {
+    const { testPhone } = req.body || {};
     if (!testPhone) {
       res.status(400).json({ error: 'Please enter a test phone number' });
       return;
@@ -671,20 +1171,20 @@ async function startServer() {
     const from = dynamicSmsConfig.fromPhone || process.env.TWILIO_PHONE_NUMBER;
 
     if (!sid || !token || !from) {
-      res.status(400).json({ error: 'إعدادات Twilio SMS غير مكتملة. يرجى إدخال Account SID و Auth Token ورقم المرسل في النماذج أعلاه، ثم النقر على زر (حفظ مفاتيح Twilio SMS) أولاً.' });
+      res.status(400).json({ error: 'إعدادات Twilio SMS غير مكتملة على الخادم.' });
       return;
     }
 
     try {
-      const cleanNum = testPhone.trim().startsWith('+') ? testPhone.trim() : `+${testPhone.trim().replace(/\D/g, '')}`;
+      const cleanNum = String(testPhone).trim().startsWith('+') ? String(testPhone).trim() : `+${String(testPhone).trim().replace(/\D/g, '')}`;
       const authHeader = Buffer.from(`${sid}:${token}`).toString('base64');
       const bodyParams = new URLSearchParams({
         To: cleanNum,
         From: from,
-        Body: 'اختبار بوابة رسائل SMS لمنصة سيسترو 📱 - تم إرسال هذه الرسالة بنجاح كاختبار مباشر!'
+        Body: 'اختبار بوابة رسائل SMS لمنصة سيسترو - تم إرسال هذه الرسالة بنجاح كاختبار مباشر.'
       });
 
-      const response = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, {
+      const response = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Messages.json`, {
         method: 'POST',
         headers: {
           'Authorization': `Basic ${authHeader}`,
@@ -700,32 +1200,46 @@ async function startServer() {
         res.status(400).json({ error: data.message || data.detail || 'خطأ في استجابة Twilio API' });
       }
     } catch (err: any) {
-      res.status(500).json({ error: err.message || 'فشل الاتصال ببوابة Twilio SMS' });
+      res.status(500).json({ error: 'فشل الاتصال ببوابة Twilio SMS' });
     }
   });
 
-  // POST endpoint to send SMS OTP
+  // POST endpoint to send SMS OTP (fails safely if gateway is not configured; never logs OTP)
   app.post('/api/send-sms-otp', async (req, res) => {
-    const { phone } = req.body;
-    if (!phone || phone.trim().length < 6) {
+    const { phone } = req.body || {};
+    if (!phone || String(phone).trim().length < 6) {
       res.status(400).json({ error: 'Please provide a valid phone number' });
       return;
     }
 
-    const cleanPhone = phone.replace(/[\s\-\(\)]/g, '').trim();
-    const formattedPhone = cleanPhone.startsWith('+') ? cleanPhone : `+${cleanPhone}`;
-    const code = Math.floor(100000 + Math.random() * 900000).toString(); // 6 digits
-
-    // Save in memory store
-    const storeKey = `sms:${cleanPhone}`;
-    otpStore.set(storeKey, {
-      code,
-      expiresAt: Date.now() + 10 * 60 * 1000 // 10 minutes expiry
-    });
+    const cleanPhone = String(phone).replace(/[\s\-\(\)]/g, '').trim();
+    if (!checkRateLimit(`sms-otp:${cleanPhone}`, 5, 10 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many SMS verification requests. Please try again later.' });
+      return;
+    }
 
     const accountSid = dynamicSmsConfig.accountSid || process.env.TWILIO_ACCOUNT_SID;
     const authToken = dynamicSmsConfig.authToken || process.env.TWILIO_AUTH_TOKEN;
     const fromPhone = dynamicSmsConfig.fromPhone || process.env.TWILIO_PHONE_NUMBER;
+    const whatsappInstanceId = process.env.WHATSAPP_INSTANCE_ID;
+    const whatsappToken = process.env.WHATSAPP_TOKEN;
+    const whatsappApiUrl = process.env.WHATSAPP_API_URL || 'https://api.ultramsg.com';
+
+    if (!(accountSid && authToken && fromPhone) && !(whatsappInstanceId && whatsappToken)) {
+      res.status(503).json({
+        error: 'بوابة إرسال SMS غير مهيأة على الخادم حالياً.'
+      });
+      return;
+    }
+
+    const formattedPhone = cleanPhone.startsWith('+') ? cleanPhone : `+${cleanPhone}`;
+    const code = crypto.randomInt(100000, 999999).toString();
+    const storeKey = `sms:${cleanPhone}`;
+    otpStore.set(storeKey, {
+      code,
+      expiresAt: Date.now() + 10 * 60 * 1000,
+      attempts: 0
+    });
 
     let realSmsSent = false;
     let smsError = '';
@@ -739,7 +1253,7 @@ async function startServer() {
         });
 
         const authHeader = Buffer.from(`${accountSid}:${authToken}`).toString('base64');
-        const twilioRes = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${accountSid}/Messages.json`, {
+        const twilioRes = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(accountSid)}/Messages.json`, {
           method: 'POST',
           headers: {
             'Authorization': `Basic ${authHeader}`,
@@ -751,60 +1265,60 @@ async function startServer() {
         const twilioData = await twilioRes.json();
         if (twilioRes.ok) {
           realSmsSent = true;
-          console.log(`[SMS GATEWAY] Real SMS sent to ${formattedPhone}, SID: ${twilioData.sid}`);
         } else {
           smsError = twilioData.message || 'Twilio error';
-          console.warn(`[SMS GATEWAY] Twilio error:`, twilioData);
         }
-      } catch (err: any) {
-        smsError = err.message || 'Twilio connection failed';
-        console.error(`[SMS GATEWAY] Error sending SMS via Twilio:`, err);
+      } catch {
+        smsError = 'Twilio connection failed';
       }
     }
 
-    // Also check if WhatsApp is available as additional SMS/chat fallback
-    const whatsappInstanceId = process.env.WHATSAPP_INSTANCE_ID;
-    const whatsappToken = process.env.WHATSAPP_TOKEN;
-    const whatsappApiUrl = process.env.WHATSAPP_API_URL || 'https://api.ultramsg.com';
-
-    if (whatsappInstanceId && whatsappToken) {
+    if (!realSmsSent && whatsappInstanceId && whatsappToken) {
       try {
         const numOnly = cleanPhone.replace(/\+/g, '');
-        fetch(`${whatsappApiUrl}/${whatsappInstanceId}/messages/chat`, {
+        const waRes = await fetch(`${whatsappApiUrl}/${encodeURIComponent(whatsappInstanceId)}/messages/chat`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: new URLSearchParams({
             token: whatsappToken,
             to: numOnly,
-            body: `📲 *رمز التحقق عبر SMS - شبكة سيسترو*\n\nرمز الدخول المؤقت الخاص بك هو: *${code}*\n\nصالح لمدة 10 دقائق.`,
+            body: `رمز التحقق - شبكة سيسترو: ${code} (صالح لمدة 10 دقائق).`,
             priority: '10'
           })
-        }).catch(() => {});
-      } catch (e) {}
+        });
+        if (waRes.ok) {
+          realSmsSent = true;
+        }
+      } catch {
+        // ignore fallback failure
+      }
     }
 
-    console.log(`[SMS REAL VERIFICATION] Verification code for ${formattedPhone} is: ${code}`);
+    if (!realSmsSent) {
+      otpStore.delete(storeKey);
+      res.status(502).json({
+        error: smsError || 'فشل إرسال رمز التحقق عبر بوابة SMS.'
+      });
+      return;
+    }
 
     res.json({
       success: true,
-      realSmsSent,
-      smsError: smsError ? smsError : undefined,
-      message: realSmsSent 
-        ? 'تم إرسال رمز التحقق عبر SMS إلى هاتفك المحمول بنجاح!' 
-        : (accountSid ? 'جاري إرسال رمز التحقق إلى رقم هاتفك المحمول.' : 'تم إصدار طلب رمز التحقق عبر SMS.')
+      realSmsSent: true,
+      message: 'تم إرسال رمز التحقق عبر SMS إلى هاتفك المحمول بنجاح!'
     });
   });
 
   // POST endpoint to verify SMS OTP
   app.post('/api/verify-sms-otp', (req, res) => {
-    const { phone, code } = req.body;
+    const { phone, code } = req.body || {};
     if (!phone || !code) {
       res.status(400).json({ error: 'Phone number and verification code are required' });
       return;
     }
 
-    const cleanPhone = phone.replace(/[\s\-\(\)]/g, '').trim();
-    const enteredCode = code.trim();
+    const cleanPhone = String(phone).replace(/[\s\-\(\)]/g, '').trim();
+    const enteredCode = String(code).trim();
     const storeKey = `sms:${cleanPhone}`;
 
     const saved = otpStore.get(storeKey);
@@ -820,18 +1334,26 @@ async function startServer() {
       return;
     }
 
-    if (saved.code !== enteredCode) {
+    if (!timingSafeStringEqual(saved.code, enteredCode)) {
+      saved.attempts += 1;
+      if (saved.attempts >= 5) {
+        otpStore.delete(storeKey);
+      }
       res.status(400).json({ error: 'رمز التحقق غير صحيح. يرجى التأكد من الرقم والمحاولة مجدداً.' });
       return;
     }
 
-    // Success! Clear OTP code
     otpStore.delete(storeKey);
-    res.json({ success: true });
+    const { token, expiresAt } = signAuthToken({
+      role: 'user',
+      sub: `${cleanPhone}@systro.live`,
+      exp: Date.now() + 24 * 60 * 60 * 1000
+    });
+    res.json({ success: true, token, expiresAt });
   });
 
-  // GET endpoint to check SMS Gateway Status
-  app.get('/api/sms-status', (req, res) => {
+  // GET endpoint to check SMS Gateway Status (Admin Only, masked)
+  app.get('/api/sms-status', requireAdmin, (req, res) => {
     const sid = dynamicSmsConfig.accountSid || process.env.TWILIO_ACCOUNT_SID || '';
     const fromPhone = dynamicSmsConfig.fromPhone || process.env.TWILIO_PHONE_NUMBER || '';
     res.json({
@@ -841,7 +1363,7 @@ async function startServer() {
     });
   });
 
-  // GET endpoint to check current Google Maps Platform API key
+  // GET endpoint to check current Google Maps Platform public browser API key (referrer-restricted)
   app.get('/api/maps-key', (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.json({
@@ -849,59 +1371,59 @@ async function startServer() {
     });
   });
 
-  // GET endpoint to check current SMTP configuration status
-  app.get('/api/smtp-status', (req, res) => {
+  // GET endpoint to check current SMTP configuration status (Admin Only, no secrets exposed)
+  app.get('/api/smtp-status', requireAdmin, (req, res) => {
+    const smtp = isSmtpConfigured();
+    const maskedUser = smtp.user
+      ? smtp.user.replace(/^(.{2}).*(@.*)$/, '$1***$2')
+      : '';
+    const maskedFrom = smtp.from
+      ? smtp.from.replace(/([a-zA-Z0-9._+-]{1,2})[a-zA-Z0-9._+-]*(@[^\s>]+)/g, '$1***$2')
+      : '';
     res.json({
-      configured: !!(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS),
-      host: process.env.SMTP_HOST || '',
-      port: process.env.SMTP_PORT || '',
-      user: process.env.SMTP_USER || '',
-      from: process.env.SMTP_FROM || 'Systro Rescue Network <no-reply@systro.live>',
-      hasPass: !!process.env.SMTP_PASS
+      configured: smtp.configured,
+      host: smtp.host,
+      port: smtp.port,
+      user: maskedUser,
+      from: maskedFrom,
+      hasPass: Boolean(smtp.pass)
     });
   });
 
-  // POST endpoint to send a test email using configured SMTP
-  app.post('/api/test-smtp', async (req, res) => {
-    const { testEmail } = req.body;
-    if (!testEmail || !testEmail.includes('@')) {
+  // POST endpoint to send a test email using configured SMTP (Admin Only)
+  app.post('/api/test-smtp', requireAdmin, async (req, res) => {
+    const { testEmail } = req.body || {};
+    if (!testEmail || typeof testEmail !== 'string' || !testEmail.includes('@')) {
       res.status(400).json({ error: 'Please provide a valid recipient email address' });
       return;
     }
 
-    const host = process.env.SMTP_HOST;
-    const port = process.env.SMTP_PORT;
-    const user = process.env.SMTP_USER;
-    const pass = process.env.SMTP_PASS;
-    const from = process.env.SMTP_FROM || 'Systro Rescue Network <no-reply@systro.live>';
-
-    if (!host || !user || !pass) {
-      res.status(400).json({ 
-        error: 'SMTP credentials are not fully configured. Please add SMTP_HOST, SMTP_USER, and SMTP_PASS to your environment.' 
+    const smtp = isSmtpConfigured();
+    if (!smtp.configured) {
+      res.status(400).json({
+        error: 'SMTP credentials are not fully configured. Please add SMTP_HOST, SMTP_USER, and SMTP_PASS to your server environment.'
       });
       return;
     }
 
     try {
       const transporter = nodemailer.createTransport({
-        host,
-        port: Number(port) || 587,
-        secure: Number(port) === 465,
-        auth: { user, pass },
+        host: smtp.host,
+        port: Number(smtp.port) || 587,
+        secure: Number(smtp.port) === 465,
+        auth: { user: smtp.user, pass: smtp.pass },
         tls: {
           rejectUnauthorized: false
         }
       });
 
-      // Verify connection first
       await transporter.verify();
 
-      // Send test email
       await transporter.sendMail({
-        from,
+        from: smtp.from,
         to: testEmail.trim(),
-        subject: 'Systro Real SMTP Test Email ✅',
-        text: `Congratulations! Your real SMTP server is working perfectly with Systro. Connected successfully to ${host}.`,
+        subject: 'Systro Real SMTP Test Email',
+        text: `Congratulations! Your real SMTP server is working with Systro. Connected to ${smtp.host}.`,
         html: `
           <div style="direction: ltr; text-align: left; font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #E2E8F0; border-radius: 16px; background-color: #F8FAFC;">
             <div style="text-align: center; margin-bottom: 20px;">
@@ -909,18 +1431,9 @@ async function startServer() {
               <p style="color: #64748B; font-size: 12px; margin-top: 5px;">Secure Email Delivery Engine</p>
             </div>
             <div style="background-color: #FFFFFF; padding: 25px; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.02);">
-              <h3 style="color: #0F172A; margin-top: 0; color: #10B981;">SMTP Server Verified Successfully! ✅</h3>
+              <h3 style="margin-top: 0; color: #10B981;">SMTP Server Verified Successfully</h3>
               <p style="color: #334155; font-size: 14px; line-height: 1.6;">
-                This is a real test email confirming that your <strong>Systro</strong> portal is successfully connected to:
-              </p>
-              <div style="background-color: #F1F5F9; padding: 15px; border-radius: 8px; margin: 15px 0; font-family: monospace; font-size: 13px; color: #1E293B;">
-                <strong>Host:</strong> ${host}<br/>
-                <strong>Port:</strong> ${port || '587'}<br/>
-                <strong>Username:</strong> ${user}<br/>
-                <strong>Sender (From):</strong> ${from}
-              </div>
-              <p style="color: #64748B; font-size: 12px;">
-                You can now log in securely using real instant OTP codes sent straight to your users' email inboxes!
+                This is a test email confirming that your <strong>Systro</strong> portal is connected to <code>${escapeHtml(smtp.host)}:${escapeHtml(smtp.port)}</code>.
               </p>
             </div>
             <div style="text-align: center; margin-top: 20px; color: #94A3B8; font-size: 11px;">
@@ -930,28 +1443,30 @@ async function startServer() {
         `
       });
 
-      res.json({ success: true, message: `Test email sent successfully to ${testEmail}!` });
+      res.json({ success: true, message: `Test email sent successfully to ${testEmail.trim()}!` });
     } catch (error: any) {
-      console.error("Test SMTP error:", error);
-      res.status(500).json({ 
-        error: error.message || 'Failed to authenticate or send email via SMTP server.' 
+      console.error("Test SMTP error:", error?.message || 'Unknown error');
+      res.status(500).json({
+        error: 'Failed to authenticate or send email via SMTP server.'
       });
     }
   });
 
-  // GET endpoint to check current WhatsApp configuration status
-  app.get('/api/whatsapp-status', (req, res) => {
+  // GET endpoint to check current WhatsApp configuration status (Admin Only, NEVER exposes token)
+  app.get('/api/whatsapp-status', requireAdmin, (req, res) => {
+    const instanceId = process.env.WHATSAPP_INSTANCE_ID || '';
+    const token = process.env.WHATSAPP_TOKEN || '';
     res.json({
-      configured: !!(process.env.WHATSAPP_INSTANCE_ID && process.env.WHATSAPP_TOKEN),
-      instanceId: process.env.WHATSAPP_INSTANCE_ID || '',
-      token: process.env.WHATSAPP_TOKEN || '',
+      configured: Boolean(instanceId && token),
+      instanceIdMasked: instanceId ? '****' + instanceId.slice(-4) : '',
+      hasToken: Boolean(token),
       apiUrl: process.env.WHATSAPP_API_URL || 'https://api.ultramsg.com'
     });
   });
 
-  // POST endpoint to send a test WhatsApp message
-  app.post('/api/test-whatsapp', async (req, res) => {
-    const { testPhone } = req.body;
+  // POST endpoint to send a test WhatsApp message (Admin Only)
+  app.post('/api/test-whatsapp', requireAdmin, async (req, res) => {
+    const { testPhone } = req.body || {};
     if (!testPhone) {
       res.status(400).json({ error: 'Please provide a recipient phone number' });
       return;
@@ -962,17 +1477,17 @@ async function startServer() {
     const apiUrl = process.env.WHATSAPP_API_URL || 'https://api.ultramsg.com';
 
     if (!instanceId || !token) {
-      res.status(400).json({ 
-        error: 'WhatsApp gateway is not configured. Please define WHATSAPP_INSTANCE_ID and WHATSAPP_TOKEN in your environment.' 
+      res.status(400).json({
+        error: 'WhatsApp gateway is not configured. Please define WHATSAPP_INSTANCE_ID and WHATSAPP_TOKEN in your server environment.'
       });
       return;
     }
 
     try {
-      const cleanPhone = testPhone.replace(/[\s\+\-]/g, '');
-      const testMsg = `📱 *تأكيد ربط بوابة الواتس اب لشبكة سيسترو* ✅\n\nتهانينا! تم ربط وتفعيل حساب الواتس اب الخاص بك مع نظام الإشعارات والطوارئ لشبكة سيسترو بنجاح.\n\nمن الآن فصاعداً، ستصلك رسائل الطوارئ والبلاغات فوراً هنا على رقمك المسجل.\n\n*Systro Rescue Network &copy; 2026*`;
+      const cleanPhone = String(testPhone).replace(/[\s\+\-]/g, '');
+      const testMsg = `تأكيد ربط بوابة الواتس اب لشبكة سيسترو\n\nتم ربط وتفعيل حساب الواتس اب مع نظام الإشعارات والطوارئ لشبكة سيسترو بنجاح.\n\nSystro Rescue Network 2026`;
 
-      const response = await fetch(`${apiUrl}/${instanceId}/messages/chat`, {
+      const response = await fetch(`${apiUrl}/${encodeURIComponent(instanceId)}/messages/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({
@@ -986,164 +1501,125 @@ async function startServer() {
       if (response.ok) {
         res.json({ success: true, message: `Test WhatsApp sent successfully to +${cleanPhone}!` });
       } else {
-        const errText = await response.text();
-        res.status(400).json({ error: `WhatsApp gateway returned error: ${errText}` });
+        res.status(400).json({ error: `WhatsApp gateway returned HTTP ${response.status}` });
       }
     } catch (error: any) {
-      console.error("Test WhatsApp error:", error);
-      res.status(500).json({ 
-        error: error.message || 'Failed to authenticate or connect with UltraMsg API.' 
+      console.error("Test WhatsApp error:", error?.message || 'Unknown error');
+      res.status(500).json({
+        error: 'Failed to authenticate or connect with WhatsApp API.'
       });
     }
   });
 
-  // POST endpoint to dispatch live email and WhatsApp alerts to matching technicians
-  app.post('/api/dispatch-rescue-notifications', async (req, res) => {
-    const { requestDetails, technicians, appUrl, lang } = req.body;
+  // POST endpoint to dispatch live email and WhatsApp alerts to matching technicians (Authenticated)
+  app.post('/api/dispatch-rescue-notifications', requireSession, async (req, res) => {
+    const { requestDetails, technicians, appUrl, lang } = req.body || {};
     if (!requestDetails || !technicians || !Array.isArray(technicians)) {
       res.status(400).json({ error: 'Missing requestDetails or technicians array' });
       return;
     }
 
-    const host = process.env.SMTP_HOST;
-    const port = process.env.SMTP_PORT;
-    const user = process.env.SMTP_USER;
-    const pass = process.env.SMTP_PASS;
-    const from = process.env.SMTP_FROM || 'Systro Rescue Network <no-reply@systro.live>';
-
+    const smtp = isSmtpConfigured();
     const whatsappInstanceId = process.env.WHATSAPP_INSTANCE_ID;
     const whatsappToken = process.env.WHATSAPP_TOKEN;
     const whatsappApiUrl = process.env.WHATSAPP_API_URL || 'https://api.ultramsg.com';
 
     let emailsSent = 0;
     let whatsappsSent = 0;
-    let errors: string[] = [];
+    const errors: string[] = [];
 
-    // Helper translations
     const getServiceArName = (type: string) => {
       switch (type) {
-        case 'fuel': return 'توصيل وقود طارئ ⛽';
-        case 'locksmith': return 'فتح أقفال سيارات 🔑';
-        case 'mechanic': return 'صيانة وميكانيك سيارات 🛠️';
-        case 'battery': return 'اشتراك بطارية 🔋';
-        case 'tire': return 'تبديل إطار 🚗';
-        case 'towing': return 'ونش سحب وسحب مركبات 🚚';
-        default: return 'خدمة إنقاذ مخصصة 🔧';
+        case 'fuel': return 'توصيل وقود طارئ';
+        case 'locksmith': return 'فتح أقفال سيارات';
+        case 'mechanic': return 'صيانة وميكانيك سيارات';
+        case 'battery': return 'اشتراك بطارية';
+        case 'tire': return 'تبديل إطار';
+        case 'towing': return 'ونش سحب وسحب مركبات';
+        default: return 'خدمة إنقاذ مخصصة';
       }
     };
 
     const getServiceEnName = (type: string) => {
       switch (type) {
-        case 'fuel': return 'Emergency Fuel Delivery ⛽';
-        case 'locksmith': return 'Car Locksmith Services 🔑';
-        case 'mechanic': return 'Roadside Mechanical Service 🛠️';
-        case 'battery': return 'Battery Jump Start 🔋';
-        case 'tire': return 'Flat Tire Replacement 🚗';
-        case 'towing': return 'Towing & Vehicle Recovery 🚚';
-        default: return 'Custom Specialty Service 🔧';
+        case 'fuel': return 'Emergency Fuel Delivery';
+        case 'locksmith': return 'Car Locksmith Services';
+        case 'mechanic': return 'Roadside Mechanical Service';
+        case 'battery': return 'Battery Jump Start';
+        case 'tire': return 'Flat Tire Replacement';
+        case 'towing': return 'Towing & Vehicle Recovery';
+        default: return 'Custom Specialty Service';
       }
     };
 
     const serviceName = lang === 'ar' ? getServiceArName(requestDetails.serviceType) : getServiceEnName(requestDetails.serviceType);
-    const displayedPrice = requestDetails.basePrice || 120;
+    const displayedPrice = Number(requestDetails.basePrice) || 120;
+    const safeAppUrl = sanitizeHttpUrl(appUrl);
+    const safeClientName = escapeHtml(requestDetails.clientName);
+    const safeClientPhone = escapeHtml(requestDetails.clientPhone);
+    const safeLocation = escapeHtml(lang === 'ar' ? requestDetails.arLocationName || requestDetails.locationName : requestDetails.locationName);
+    const safeDescription = escapeHtml(requestDetails.description || 'لا توجد تفاصيل إضافية');
 
-    for (const tech of technicians) {
-      // 1. Send Email Alert (SMTP)
-      if (tech.notifyEmail && tech.email && host && user && pass) {
+    for (const tech of technicians.slice(0, 25)) {
+      if (tech.notifyEmail && tech.email && smtp.configured) {
         try {
           const transporter = nodemailer.createTransport({
-            host,
-            port: Number(port) || 587,
-            secure: Number(port) === 465,
-            auth: { user, pass }
+            host: smtp.host,
+            port: Number(smtp.port) || 587,
+            secure: Number(smtp.port) === 465,
+            auth: { user: smtp.user, pass: smtp.pass }
           });
 
           await transporter.sendMail({
-            from,
-            to: tech.email.trim(),
-            subject: lang === 'ar' 
-              ? `🚨 نداء استغاثة عاجل [السعر: ${displayedPrice} ₪]: مطلوب ${serviceName} في موقعك!` 
-              : `🚨 Live Dispatch Alert [Price: ${displayedPrice} ₪]: Emergency ${serviceName} requested!`,
-            text: `نداء استغاثة جديد من العميل ${requestDetails.clientName}. السعر المقدر: ${displayedPrice} ₪. للتفاصيل يرجى مراجعة بوابة فنيي سيسترو.`,
+            from: smtp.from,
+            to: String(tech.email).trim(),
+            subject: lang === 'ar'
+              ? `نداء استغاثة عاجل [السعر: ${displayedPrice} ₪]: مطلوب ${serviceName}`
+              : `Live Dispatch Alert [Price: ${displayedPrice} ₪]: Emergency ${serviceName} requested`,
+            text: `نداء استغاثة جديد من العميل ${String(requestDetails.clientName || '')}. السعر المقدر: ${displayedPrice} ₪.`,
             html: `
-              <div style="direction: ${lang === 'ar' ? 'rtl' : 'ltr'}; text-align: ${lang === 'ar' ? 'right' : 'left'}; font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #E2E8F0; border-radius: 20px; background-color: #0F1424; color: #FFFFFF;">
-                <div style="text-align: center; margin-bottom: 25px; border-bottom: 1px solid #1E293B; padding-bottom: 15px;">
-                  <h1 style="color: #F59E0B; margin: 0; font-size: 26px;">سيسترو إنقاذ | SYSTRO RESCUE</h1>
-                  <span style="background-color: #EF4444; color: #FFFFFF; font-size: 10px; font-weight: bold; padding: 3px 8px; border-radius: 6px; text-transform: uppercase; margin-top: 5px; display: inline-block;">
-                    ${lang === 'ar' ? 'نداء استغاثة نشط 📡' : 'Live Emergency Dispatch 📡'}
-                  </span>
+              <div style="direction: ${lang === 'ar' ? 'rtl' : 'ltr'}; text-align: ${lang === 'ar' ? 'right' : 'left'}; font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #E2E8F0; border-radius: 20px; background-color: #FFFFFF; color: #0F172A;">
+                <div style="text-align: center; margin-bottom: 20px; border-bottom: 1px solid #E2E8F0; padding-bottom: 15px;">
+                  <h1 style="color: #D97706; margin: 0; font-size: 24px;">سيسترو إنقاذ | SYSTRO RESCUE</h1>
                 </div>
-                
-                <div style="background-color: #0A0B10; padding: 20px; border-radius: 16px; border: 1px solid #1E293B; margin-bottom: 20px;">
-                  <h3 style="color: #F59E0B; margin-top: 0; font-size: 16px;">
-                    ${lang === 'ar' ? 'تفاصيل حالة الطوارئ على الطريق:' : 'Emergency Task Details:'}
-                  </h3>
-                  
-                  <table style="width: 100%; border-collapse: collapse; font-size: 13px; color: #E2E8F0; margin-top: 15px;">
-                    <tr>
-                      <td style="padding: 6px 0; color: #64748B; width: 120px;"><strong>${lang === 'ar' ? 'الخدمة المطلوبة:' : 'Service Type:'}</strong></td>
-                      <td style="padding: 6px 0; font-weight: bold; color: #F59E0B;">${serviceName}</td>
-                    </tr>
-                    <tr>
-                      <td style="padding: 6px 0; color: #64748B;"><strong>${lang === 'ar' ? 'السعر المقدر:' : 'Estimated Price:'}</strong></td>
-                      <td style="padding: 6px 0; font-weight: bold; color: #10B981; font-size: 20px; background-color: #052e16; padding: 4px 10px; border-radius: 8px; display: inline-block;">${displayedPrice} ₪</td>
-                    </tr>
-                    <tr>
-                      <td style="padding: 6px 0; color: #64748B;"><strong>${lang === 'ar' ? 'اسم العميل:' : 'Client Name:'}</strong></td>
-                      <td style="padding: 6px 0; font-weight: bold;">${requestDetails.clientName}</td>
-                    </tr>
-                    <tr>
-                      <td style="padding: 6px 0; color: #64748B;"><strong>${lang === 'ar' ? 'هاتف التواصل:' : 'Client Phone:'}</strong></td>
-                      <td style="padding: 6px 0; font-weight: bold;"><a href="tel:${requestDetails.clientPhone}" style="color: #38BDF8; text-decoration: none;">${requestDetails.clientPhone}</a></td>
-                    </tr>
-                    <tr>
-                      <td style="padding: 6px 0; color: #64748B;"><strong>${lang === 'ar' ? 'موقع العطل:' : 'Location:'}</strong></td>
-                      <td style="padding: 6px 0;">${lang === 'ar' ? requestDetails.arLocationName || requestDetails.locationName : requestDetails.locationName}</td>
-                    </tr>
-                    <tr>
-                      <td style="padding: 6px 0; color: #64748B;"><strong>${lang === 'ar' ? 'تفاصيل المشكلة:' : 'Description:'}</strong></td>
-                      <td style="padding: 6px 0; font-style: italic; color: #94A3B8;">"${requestDetails.description || 'لا توجد تفاصيل إضافية'}"</td>
-                    </tr>
+                <div style="background-color: #F8FAFC; padding: 20px; border-radius: 16px; border: 1px solid #E2E8F0; margin-bottom: 20px;">
+                  <table style="width: 100%; border-collapse: collapse; font-size: 13px; color: #334155;">
+                    <tr><td style="padding: 6px 0; color: #64748B;"><strong>الخدمة المطلوبة:</strong></td><td style="padding: 6px 0; font-weight: bold;">${escapeHtml(serviceName)}</td></tr>
+                    <tr><td style="padding: 6px 0; color: #64748B;"><strong>السعر المقدر:</strong></td><td style="padding: 6px 0; font-weight: bold; color: #059669;">${displayedPrice} ₪</td></tr>
+                    <tr><td style="padding: 6px 0; color: #64748B;"><strong>اسم العميل:</strong></td><td style="padding: 6px 0;">${safeClientName}</td></tr>
+                    <tr><td style="padding: 6px 0; color: #64748B;"><strong>هاتف التواصل:</strong></td><td style="padding: 6px 0;">${safeClientPhone}</td></tr>
+                    <tr><td style="padding: 6px 0; color: #64748B;"><strong>موقع العطل:</strong></td><td style="padding: 6px 0;">${safeLocation}</td></tr>
+                    <tr><td style="padding: 6px 0; color: #64748B;"><strong>التفاصيل:</strong></td><td style="padding: 6px 0;">${safeDescription}</td></tr>
                   </table>
-                  
-                  <div style="text-align: center; margin-top: 25px;">
-                    <a href="${appUrl || 'https://systro.live'}?tab=home" style="background-color: #F59E0B; color: #000000; font-weight: bold; text-decoration: none; padding: 12px 24px; border-radius: 12px; font-size: 14px; display: inline-block; transition: all 0.2s;">
-                      ${lang === 'ar' ? 'تقديم عرض سعر فوري ومساعدة السائق 🚚' : 'Submit Live Quote & Help Driver 🚚'}
+                  <div style="text-align: center; margin-top: 20px;">
+                    <a href="${safeAppUrl}?tab=home" style="background-color: #F59E0B; color: #0F172A; font-weight: bold; text-decoration: none; padding: 12px 24px; border-radius: 12px; font-size: 14px; display: inline-block;">
+                      ${lang === 'ar' ? 'تقديم عرض سعر فوري' : 'Submit Live Quote'}
                     </a>
                   </div>
-                </div>
-
-                <div style="text-align: center; color: #64748B; font-size: 11px;">
-                  أرسل هذا التنبيه الفوري لكونك مسجل كتقني معتمد في تخصص (${serviceName}). يمكنك تعديل تفضيلات الإشعارات من لوحة التحكم في أي وقت.
-                  <br/><br/>
-                  &copy; 2026 Systro Rescue Network. All Rights Reserved.
                 </div>
               </div>
             `
           });
           emailsSent++;
-        } catch (err: any) {
-          console.error(`Error sending email to technician ${tech.email}:`, err);
-          errors.push(`Email error for ${tech.email}: ${err.message}`);
+        } catch {
+          errors.push(`Email dispatch failed for a recipient`);
         }
       }
 
-      // 2. Send WhatsApp Alert (UltraMsg API)
       if (tech.notifyWhatsapp && tech.phone && whatsappInstanceId && whatsappToken) {
         try {
-          const messageText = lang === 'ar' 
-            ? `🚨 *إشعار طوارئ عاجل من شبكة سيسترو للإنقاذ* 🚨\n\nأهلاً بك يا *${tech.name}*، تم تقديم نداء استغاثة جديد يتطلب تخصصك الفني:\n\n🔧 *الخدمة المطلوبة:* ${serviceName}\n💰 *سعر الخدمة المقدر:* [ *${displayedPrice} ₪* ]\n👤 *اسم العميل:* ${requestDetails.clientName}\n📞 *هاتف العميل:* ${requestDetails.clientPhone}\n📍 *الموقع:* ${lang === 'ar' ? requestDetails.arLocationName || requestDetails.locationName : requestDetails.locationName}\n📝 *تفاصيل العطل:* ${requestDetails.description || 'لا توجد'}\n\nالرجاء الضغط على الرابط التالي فوراً لتقديم عرض السعر الفوري ومساعدة العميل:\n🔗 ${appUrl || 'https://systro.live'}?tab=home\n\nشكراً لجهودكم وسرعة استجابتكم!`
-            : `🚨 *Live Rescue Alert: Systro Dispatch Network* 🚨\n\nHello *${tech.name}*, a new emergency request requires your specialty:\n\n🔧 *Service:* ${serviceName}\n💰 *Estimated Price:* [ *${displayedPrice} ₪* ]\n👤 *Client:* ${requestDetails.clientName}\n📞 *Phone:* ${requestDetails.clientPhone}\n📍 *Location:* ${requestDetails.locationName}\n📝 *Details:* ${requestDetails.description || 'N/A'}\n\nTap the link below to submit a live bid and dispatch:\n🔗 ${appUrl || 'https://systro.live'}?tab=home\n\nThank you for your rapid response!`;
+          const messageText = lang === 'ar'
+            ? `إشعار طوارئ عاجل من شبكة سيسترو\nالخدمة: ${serviceName}\nالسعر المقدر: ${displayedPrice} ₪\nالعميل: ${requestDetails.clientName}\nالهاتف: ${requestDetails.clientPhone}\nالموقع: ${requestDetails.arLocationName || requestDetails.locationName}\n${safeAppUrl}?tab=home`
+            : `Live Rescue Alert: Systro\nService: ${serviceName}\nEstimated Price: ${displayedPrice} ₪\nClient: ${requestDetails.clientName}\nPhone: ${requestDetails.clientPhone}\nLocation: ${requestDetails.locationName}\n${safeAppUrl}?tab=home`;
 
-          // Format phone to clean international format (remove spaces, plus, dashes, leading zeroes)
-          let formattedPhone = tech.phone.replace(/[\s\+\-]/g, '');
+          let formattedPhone = String(tech.phone).replace(/[\s\+\-]/g, '');
           if (formattedPhone.startsWith('05')) {
             formattedPhone = '972' + formattedPhone.substring(1);
           } else if (formattedPhone.startsWith('5')) {
             formattedPhone = '972' + formattedPhone;
           }
 
-          const response = await fetch(`${whatsappApiUrl}/${whatsappInstanceId}/messages/chat`, {
+          const response = await fetch(`${whatsappApiUrl}/${encodeURIComponent(whatsappInstanceId)}/messages/chat`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
             body: new URLSearchParams({
@@ -1157,13 +1633,10 @@ async function startServer() {
           if (response.ok) {
             whatsappsSent++;
           } else {
-            const rawText = await response.text();
-            console.error(`WhatsApp gateway responded with status ${response.status} for ${tech.phone}:`, rawText);
-            errors.push(`WhatsApp error for ${tech.phone}: HTTP ${response.status}`);
+            errors.push(`WhatsApp HTTP ${response.status}`);
           }
-        } catch (err: any) {
-          console.error(`Error sending WhatsApp to technician ${tech.phone}:`, err);
-          errors.push(`WhatsApp error for ${tech.phone}: ${err.message}`);
+        } catch {
+          errors.push(`WhatsApp connection failed`);
         }
       }
     }
@@ -1172,8 +1645,8 @@ async function startServer() {
       success: true,
       emailsSent,
       whatsappsSent,
-      smtpConfigured: !!(host && user && pass),
-      whatsappConfigured: !!(whatsappInstanceId && whatsappToken),
+      smtpConfigured: smtp.configured,
+      whatsappConfigured: Boolean(whatsappInstanceId && whatsappToken),
       errors: errors.length > 0 ? errors : null
     });
   });
@@ -1291,11 +1764,23 @@ async function startServer() {
   setInterval(runSentinelScan, 40000);
   setTimeout(runSentinelScan, 2000);
 
-  // GET Sentinel Status & Alerts
+  // GET Sentinel Status & Alerts (full details require admin; public receives health summary only)
   app.get('/api/sentinel/status', (req, res) => {
+    const auth = getAuthContext(req);
     const latestLog = sentinelScanLogs[0] || { healthScore: 100, checkedElementsCount: 156, statusMessage: 'شركة الحماية تعمل بكفاءة' };
     const unresolvedAlerts = sentinelAlerts.filter(a => !a.resolved);
-    
+
+    if (!auth || auth.role !== 'admin') {
+      res.json({
+        success: true,
+        healthScore: latestLog.healthScore,
+        checkedElementsCount: latestLog.checkedElementsCount,
+        statusMessage: latestLog.statusMessage,
+        activeAlertsCount: unresolvedAlerts.length
+      });
+      return;
+    }
+
     res.json({
       success: true,
       healthScore: latestLog.healthScore,
@@ -1309,8 +1794,8 @@ async function startServer() {
     });
   });
 
-  // POST Force Instant Sentinel Scan
-  app.post('/api/sentinel/scan', (req, res) => {
+  // POST Force Instant Sentinel Scan (Admin Only)
+  app.post('/api/sentinel/scan', requireAdmin, (req, res) => {
     runSentinelScan();
     const latestLog = sentinelScanLogs[0] || { healthScore: 100, checkedElementsCount: 156, statusMessage: 'تمت عملية الفحص الفوري بنجاح' };
     res.json({
@@ -1323,19 +1808,27 @@ async function startServer() {
     });
   });
 
-  // POST Report Client Runtime Error to Sentinel Server
+  // POST Report Client Runtime Error to Sentinel Server (rate limited)
   app.post('/api/sentinel/report-error', (req, res) => {
-    const { error, component, url, stack } = req.body;
+    const clientIp = req.ip || 'unknown';
+    if (!checkRateLimit(`sentinel-report:${clientIp}`, 30, 60 * 1000)) {
+      res.status(429).json({ error: 'Rate limit exceeded' });
+      return;
+    }
+    const { error, component } = req.body || {};
     totalErrorsCaptured++;
+
+    const safeComponent = typeof component === 'string' ? component.slice(0, 80) : 'Frontend Client UI';
+    const safeError = error ? String(error).slice(0, 180) : 'Client exception handled safely.';
 
     addSentinelAlert({
       type: 'error',
       severity: 'medium',
-      titleAr: `خطأ واجهة رصده حارس الأمان: ${component || 'عنصر برمجي'}`,
-      titleEn: `Runtime Exception Intercepted: ${component || 'UI Element'}`,
-      descriptionAr: error ? String(error).substring(0, 180) : 'تم تحييد استثناء برمجي وتفادي توقف الشاشة.',
-      descriptionEn: error ? String(error).substring(0, 180) : 'Client exception handled safely.',
-      component: component || 'Frontend Client UI',
+      titleAr: `خطأ واجهة رصده حارس الأمان: ${safeComponent}`,
+      titleEn: `Runtime Exception Intercepted: ${safeComponent}`,
+      descriptionAr: safeError,
+      descriptionEn: safeError,
+      component: safeComponent,
       autoHealed: true
     });
 
@@ -1347,9 +1840,9 @@ async function startServer() {
     });
   });
 
-  // POST Resolve Sentinel Alert
-  app.post('/api/sentinel/resolve-alert', (req, res) => {
-    const { alertId } = req.body;
+  // POST Resolve Sentinel Alert (Admin Only)
+  app.post('/api/sentinel/resolve-alert', requireAdmin, (req, res) => {
+    const { alertId } = req.body || {};
     const alert = sentinelAlerts.find(a => a.id === alertId);
     if (alert) {
       alert.resolved = true;
@@ -1368,6 +1861,7 @@ async function startServer() {
         }
       }
     }));
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -1376,6 +1870,7 @@ async function startServer() {
   } else {
     const distPath = path.join(process.cwd(), 'dist');
     app.use(express.static(distPath, {
+      index: false,
       setHeaders: (res, filePath) => {
         if (filePath.endsWith('index.html') || filePath.endsWith('sw.js')) {
           res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');

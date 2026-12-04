@@ -14,10 +14,11 @@ import {
   Share2, 
   Layers 
 } from 'lucide-react';
-import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
-import { db } from '../firebase';
+import { db, doc, setDoc, serverTimestamp } from '../firebase';
 import { PublicGroupMessage } from '../types';
 import PublicGroupChat from './PublicGroupChat';
+import TechnicianClusterMarkers from './TechnicianClusterMarkers';
+import { getSessionHeaders } from '../utils/authFetch';
 
 interface ClientTabProps {
   lang: 'ar' | 'en' | 'he';
@@ -205,7 +206,7 @@ export default function ClientTab({
     try {
       fetch('/api/public-group-chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getSessionHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ message: taskMsgObj })
       }).catch(() => {});
     } catch (e) {}
@@ -269,41 +270,41 @@ export default function ClientTab({
     <div className="max-w-7xl mx-auto px-4 md:px-8 py-8 animate-fade-in space-y-8">
       
       {/* Header Banner */}
-      <div className="flex flex-col sm:flex-row justify-between items-center gap-4 bg-[#0F1424]/80 border border-amber-500/30 p-6 rounded-3xl shadow-xl">
+      <div className="flex flex-col sm:flex-row justify-between items-center gap-4 bg-white border border-amber-200 p-6 rounded-3xl shadow-sm">
         <div className="text-right rtl:text-right ltr:text-left space-y-1">
           <div className="flex items-center gap-2">
             <span className="w-2.5 h-2.5 bg-amber-500 rounded-full animate-ping"></span>
-            <span className="bg-amber-500/10 text-amber-400 border border-amber-500/20 px-3 py-0.5 rounded-full text-xs font-bold">
+            <span className="bg-amber-50 text-amber-800 border border-amber-200 px-3 py-0.5 rounded-full text-xs font-bold">
               {lang === 'ar' ? '👤 صفحة العميل الرسمية' : '👤 Official Client Page'}
             </span>
           </div>
-          <h2 className="text-xl md:text-2xl font-black text-white flex items-center gap-2">
-            <User className="w-6 h-6 text-amber-500" />
+          <h2 className="text-xl md:text-2xl font-black text-slate-900 flex items-center gap-2">
+            <User className="w-6 h-6 text-amber-600 shrink-0" />
             <span>{lang === 'ar' ? 'صفحة عميل وخريطة الموقع 📍' : 'Client Page & Location Map'}</span>
           </h2>
-          <p className="text-xs md:text-sm text-gray-300 font-semibold">
+          <p className="text-xs md:text-sm text-slate-600 font-semibold">
             {lang === 'ar'
               ? 'تابع موقعك الجغرافي الفعلي على الخريطة المباشرة وتواصل مباشرة عبر المحادثة الجماعية العامة.'
               : 'Track your live GPS location on the map and communicate directly via the public group chat.'}
           </p>
         </div>
 
-        <div className="flex items-center gap-2 bg-[#050814] px-4 py-2.5 rounded-2xl border border-gray-800 shrink-0">
-          <Radio className="w-4 h-4 text-emerald-400 animate-pulse" />
-          <span className="text-xs font-black text-emerald-400">
+        <div className="flex items-center gap-2 bg-emerald-50 px-4 py-2.5 rounded-2xl border border-emerald-200 shrink-0">
+          <Radio className="w-4 h-4 text-emerald-600 animate-pulse" />
+          <span className="text-xs font-black text-emerald-700">
             {lang === 'ar' ? 'GPS متصل حي 📡' : 'Live GPS Connected 📡'}
           </span>
         </div>
       </div>
 
       {/* CUSTOMER INTERACTIVE MAP */}
-      <div id="client-map-container" className="bg-[#0F1424] border border-gray-800 p-6 rounded-3xl space-y-4 shadow-2xl">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-gray-900 pb-4">
-          <h3 className="text-sm md:text-base font-black text-white uppercase tracking-wider flex items-center gap-2">
-            <MapPin className="w-5 h-5 text-amber-500" />
+      <div id="client-map-container" className="bg-white border border-slate-200 p-6 rounded-3xl space-y-4 shadow-sm">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 pb-4">
+          <h3 className="text-sm md:text-base font-black text-slate-900 uppercase tracking-wider flex items-center gap-2">
+            <MapPin className="w-5 h-5 text-amber-600 shrink-0" />
             <span>{lang === 'ar' ? 'خارطة موقع العميل والتغطية الحية 📍' : 'Client Live Location & Coverage Map'}</span>
           </h3>
-          <span className="bg-blue-500/15 text-blue-400 border border-blue-500/20 text-xs font-bold px-3 py-1 rounded-full uppercase font-mono tracking-widest select-none self-start">
+          <span className="bg-blue-50 text-blue-700 border border-blue-200 text-xs font-bold px-3 py-1 rounded-full uppercase font-mono tracking-widest select-none self-start">
             {lang === 'ar' ? 'خرائط جوجل لايف 📡' : 'GOOGLE MAPS LIVE 📡'}
           </span>
         </div>
@@ -311,9 +312,9 @@ export default function ClientTab({
         {/* GPS Location Detector Button */}
         <button
           onClick={() => detectCurrentLocation(false)}
-          className="w-full py-3.5 bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-600 hover:from-blue-500 hover:to-indigo-500 text-white font-extrabold text-xs md:text-sm rounded-2xl transition-all shadow-lg shadow-blue-500/20 flex items-center justify-center gap-2 cursor-pointer border border-blue-500/30 group active:scale-[0.98]"
+          className="w-full py-3.5 bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-600 hover:from-blue-500 hover:to-indigo-500 text-white font-extrabold text-xs md:text-sm rounded-2xl transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer border border-blue-500/30 group active:scale-[0.98]"
         >
-          <Compass className="w-5 h-5 text-amber-400 animate-spin-slow group-hover:scale-110 transition-transform" />
+          <Compass className="w-5 h-5 text-amber-300 animate-spin-slow group-hover:scale-110 transition-transform shrink-0" />
           <span>
             {lang === 'ar' ? 'تحديد موقعي الحالي بدقة تلقائياً (GPS) 📍' : 'Auto-Detect My Location (GPS) 📍'}
           </span>
@@ -321,23 +322,23 @@ export default function ClientTab({
 
         {/* DYNAMIC LOCATION STATUS BANNER */}
         {pinnedLocation ? (
-          <div className="bg-emerald-500/10 border border-emerald-500/30 p-3.5 rounded-2xl flex flex-col sm:flex-row items-center justify-between gap-2 text-xs font-bold text-emerald-400 shadow-inner">
+          <div className="bg-emerald-50 border border-emerald-200 p-3.5 rounded-2xl flex flex-col sm:flex-row items-center justify-between gap-2 text-xs font-bold text-emerald-800 shadow-xs">
             <div className="flex items-center gap-2">
-              <MapPin className="w-4 h-4 text-emerald-400 animate-bounce shrink-0" />
+              <MapPin className="w-4 h-4 text-emerald-600 animate-bounce shrink-0" />
               <span>
                 {lang === 'ar' 
                   ? `📍 تم تحديد موقعك الجغرافي بنجاح (احداثيات: ${mapPctToLatLng(pinnedLocation.lat, pinnedLocation.lng).lat.toFixed(5)}°, ${mapPctToLatLng(pinnedLocation.lat, pinnedLocation.lng).lng.toFixed(5)}°)`
                   : `📍 Exact location pinned (${mapPctToLatLng(pinnedLocation.lat, pinnedLocation.lng).lat.toFixed(5)}°, ${mapPctToLatLng(pinnedLocation.lat, pinnedLocation.lng).lng.toFixed(5)}°)`}
               </span>
             </div>
-            <span className="bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-3 py-1 rounded-xl text-[11px] font-black shrink-0">
+            <span className="bg-white text-emerald-700 border border-emerald-200 px-3 py-1 rounded-xl text-[11px] font-black shrink-0">
               {lang === 'ar' ? 'جاهز لنشر المهمات ✅' : 'Ready to Publish Tasks ✅'}
             </span>
           </div>
         ) : (
-          <div className="bg-amber-500/15 border-2 border-amber-500/40 p-4 rounded-2xl flex flex-col sm:flex-row items-center justify-between gap-3 text-xs font-bold text-amber-300 shadow-xl animate-pulse">
+          <div className="bg-amber-50 border-2 border-amber-300 p-4 rounded-2xl flex flex-col sm:flex-row items-center justify-between gap-3 text-xs font-bold text-amber-900 shadow-xs">
             <div className="flex items-center gap-2 text-right rtl:text-right ltr:text-left">
-              <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0" />
+              <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
               <span>
                 {lang === 'ar' 
                   ? '🛑 شرط أساسي قبل النشر: لم يتم تحديد موقعك الجغرافي بعد! انقر على الخريطة أدناه أو زر GPS لتحديد موقعك قبل نشر أي مهمة.'
@@ -346,7 +347,7 @@ export default function ClientTab({
             </div>
             <button
               onClick={() => detectCurrentLocation(false)}
-              className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-black px-4 py-2 rounded-xl text-xs shrink-0 cursor-pointer transition-all border border-amber-300 shadow-md"
+              className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-black px-4 py-2 rounded-xl text-xs shrink-0 cursor-pointer transition-all border border-amber-400 shadow-xs"
             >
               {lang === 'ar' ? 'تحديد الموقع الآن 🎯' : 'Pin Location Now 🎯'}
             </button>
@@ -354,17 +355,17 @@ export default function ClientTab({
         )}
 
         {/* Map Container */}
-        <div className="relative aspect-[16/9] md:aspect-[21/9] min-h-[380px] w-full bg-[#050814] border border-gray-900 rounded-2xl overflow-hidden shadow-inner">
+        <div className="relative aspect-[16/9] md:aspect-[21/9] min-h-[380px] w-full bg-slate-50 border border-slate-200 rounded-2xl overflow-hidden shadow-inner">
           {!hasValidKey ? (
-            <div className="absolute inset-0 bg-[#0B0E17] p-5 flex flex-col justify-center items-center text-center space-y-4 font-sans select-none">
-              <div className="w-12 h-12 rounded-full bg-amber-500/10 flex items-center justify-center text-amber-500 border border-amber-500/20">
+            <div className="absolute inset-0 bg-slate-50 p-5 flex flex-col justify-center items-center text-center space-y-4 font-sans select-none">
+              <div className="w-12 h-12 rounded-full bg-amber-50 flex items-center justify-center text-amber-600 border border-amber-200">
                 <AlertTriangle className="w-6 h-6" />
               </div>
               <div>
-                <h4 className="text-xs font-black text-amber-500 uppercase">
+                <h4 className="text-xs font-black text-amber-800 uppercase">
                   {lang === 'ar' ? 'مفتاح Google Maps مطلوب لتشغيل الخريطة' : 'Google Maps API Key Required'}
                 </h4>
-                <p className="text-[10px] text-gray-400 mt-1 max-w-xs">
+                <p className="text-[10px] text-slate-500 mt-1 max-w-xs">
                   {lang === 'ar' 
                     ? 'يرجى إضافة مفتاح GOOGLE_MAPS_PLATFORM_KEY لتتبع الموقع بالدقة الحقيقية.' 
                     : 'Please add GOOGLE_MAPS_PLATFORM_KEY to enable live location map.'}
@@ -372,18 +373,18 @@ export default function ClientTab({
               </div>
             </div>
           ) : isMapAuthFailed ? (
-            <div className="absolute inset-0 bg-[#0B0E17] p-5 flex flex-col justify-center items-center text-center space-y-4 font-sans select-none">
-              <div className="w-12 h-12 rounded-full bg-red-500/10 flex items-center justify-center text-red-500 border border-red-500/20">
+            <div className="absolute inset-0 bg-slate-50 p-5 flex flex-col justify-center items-center text-center space-y-4 font-sans select-none">
+              <div className="w-12 h-12 rounded-full bg-red-50 flex items-center justify-center text-red-600 border border-red-200">
                 <AlertTriangle className="w-6 h-6" />
               </div>
               <div>
-                <h4 className="text-xs font-black text-red-500 uppercase">
+                <h4 className="text-xs font-black text-red-700 uppercase">
                   {lang === 'ar' ? 'فشل تحميل خريطة جوجل' : 'Google Maps Auth Error'}
                 </h4>
               </div>
             </div>
           ) : (
-            <APIProvider apiKey={mapsKey} version="weekly">
+            <APIProvider apiKey={mapsKey} version="weekly" language={lang}>
               <GoogleMap
                 defaultCenter={pinnedLocation ? mapPctToLatLng(pinnedLocation.lat, pinnedLocation.lng) : { lat: 31.7683, lng: 35.2137 }}
                 defaultZoom={pinnedLocation ? 13 : 11}
@@ -412,18 +413,12 @@ export default function ClientTab({
                   </AdvancedMarker>
                 )}
 
-                {technicians.map(tech => {
-                  if (simStatus !== 'idle' && selectedBid?.technicianId === tech.id) return null;
-                  return (
-                    <AdvancedMarker 
-                      key={tech.id} 
-                      position={mapPctToLatLng(tech.lat, tech.lng)} 
-                      title={lang === 'ar' ? tech.arName : tech.name}
-                    >
-                      <Pin background="#3B82F6" borderColor="#1D4ED8" glyphColor="#FFFFFF" />
-                    </AdvancedMarker>
-                  );
-                })}
+                <TechnicianClusterMarkers
+                  technicians={technicians}
+                  mapPctToLatLng={mapPctToLatLng}
+                  lang={lang}
+                  excludedTechnicianId={simStatus !== 'idle' ? selectedBid?.technicianId : null}
+                />
 
                 {techCoordinates && selectedBid && (
                   <AdvancedMarker 
@@ -439,17 +434,17 @@ export default function ClientTab({
         </div>
 
         {/* Coordinates Bar */}
-        <div className="bg-[#0A0B10] p-4 rounded-2xl border border-gray-900/80 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs font-semibold select-none">
-          <span className="text-gray-400 flex items-center gap-1.5">
-            <ShieldCheck className="w-4 h-4 text-emerald-400" />
+        <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs font-semibold select-none">
+          <span className="text-slate-600 flex items-center gap-1.5">
+            <ShieldCheck className="w-4 h-4 text-emerald-600" />
             <span>{lang === 'ar' ? 'إحداثيات موقع العميل الفعلي:' : 'Client GPS Coordinates:'}</span>
           </span>
           {pinnedLocation ? (
-            <span className="text-[#10B981] font-mono font-bold text-sm bg-emerald-500/10 px-3 py-1 rounded-lg border border-emerald-500/20">
+            <span className="text-emerald-700 font-mono font-bold text-sm bg-emerald-50 px-3 py-1 rounded-lg border border-emerald-200">
               Lat: {mapPctToLatLng(pinnedLocation.lat, pinnedLocation.lng).lat.toFixed(5)}°N , Lng: {mapPctToLatLng(pinnedLocation.lat, pinnedLocation.lng).lng.toFixed(5)}°E
             </span>
           ) : (
-            <span className="text-red-400 font-bold bg-red-500/10 px-3 py-1 rounded-lg border border-red-500/20">
+            <span className="text-red-700 font-bold bg-red-50 px-3 py-1 rounded-lg border border-red-200">
               {lang === 'ar' ? 'غير محدد - انقر على الخريطة للتحديد 📌' : 'Unspecified - Click map to pin 📌'}
             </span>
           )}
@@ -457,10 +452,10 @@ export default function ClientTab({
       </div>
 
       {/* Public Group Chat section at bottom of Client Page */}
-      <div id="live-public-group-chat-container" className="pt-8 border-t border-gray-900 space-y-4">
+      <div id="live-public-group-chat-container" className="pt-8 border-t border-slate-200 space-y-4">
         <div className="flex items-center gap-2">
           <span className="w-2.5 h-2.5 bg-amber-500 rounded-full animate-ping"></span>
-          <h3 className="text-lg font-black text-white">
+          <h3 className="text-lg font-black text-slate-900">
             {lang === 'ar' ? 'المحادثة الجماعية العامة للزبائن والفنيين 💬' : 'Public Group Chat 💬'}
           </h3>
         </div>
@@ -474,23 +469,23 @@ export default function ClientTab({
       </div>
 
       {/* ADD NEW SERVICE & PUBLISH ROAD TASK TO GROUP CHAT SECTION */}
-      <div className="bg-[#0F1424] border-2 border-amber-500/40 p-6 rounded-3xl space-y-6 shadow-2xl relative overflow-hidden">
+      <div className="bg-white border-2 border-amber-300 p-6 rounded-3xl space-y-6 shadow-sm relative overflow-hidden">
         {/* Glow Header Accent */}
         <div className="absolute top-0 right-0 left-0 h-1.5 bg-gradient-to-r from-amber-500 via-yellow-400 to-orange-500"></div>
 
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-gray-800/80 pb-5">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200 pb-5">
           <div className="space-y-1 text-right rtl:text-right ltr:text-left">
             <div className="flex items-center gap-2">
-              <span className="w-2.5 h-2.5 bg-amber-400 rounded-full animate-ping"></span>
-              <span className="bg-amber-500/15 text-amber-400 border border-amber-500/30 px-3 py-0.5 rounded-full text-[11px] font-black">
+              <span className="w-2.5 h-2.5 bg-amber-500 rounded-full animate-ping"></span>
+              <span className="bg-amber-50 text-amber-800 border border-amber-200 px-3 py-0.5 rounded-full text-[11px] font-black">
                 {lang === 'ar' ? '🛠️ إدارة خدمات الموقع والبلاغات' : '🛠️ Site Services & Dispatch'}
               </span>
             </div>
-            <h3 className="text-xl md:text-2xl font-black text-white flex items-center gap-2">
-              <Wrench className="w-6 h-6 text-amber-500" />
+            <h3 className="text-xl md:text-2xl font-black text-slate-900 flex items-center gap-2">
+              <Wrench className="w-6 h-6 text-amber-600 shrink-0" />
               <span>{lang === 'ar' ? 'إضافة خدمة جديدة ونشر بلاغات للمحادثة الجماعية 🚀' : 'Add New Service & Publish Tasks 🚀'}</span>
             </h3>
-            <p className="text-xs md:text-sm text-gray-300 font-semibold leading-relaxed">
+            <p className="text-xs md:text-sm text-slate-600 font-semibold leading-relaxed">
               {lang === 'ar'
                 ? 'يمكنك إضافة خدمة جديدة مخصصة للموقع أو اختيار إحدى خدمات الطريق التالية ونشر البلاغ مباشرة كبطاقة مهمة في المحادثة الجماعية مع تحديد موقعك الجغرافي 📍'
                 : 'Add a new custom service or publish a road service task directly to the public group chat with your GPS location.'}
@@ -500,9 +495,9 @@ export default function ClientTab({
           <button
             type="button"
             onClick={() => setIsAddingCustomService(!isAddingCustomService)}
-            className="px-5 py-3.5 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-black text-xs md:text-sm rounded-2xl shadow-xl shadow-amber-500/20 transition-all cursor-pointer flex items-center justify-center gap-2 shrink-0 active:scale-95 border border-amber-300"
+            className="px-5 py-3.5 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-black text-xs md:text-sm rounded-2xl shadow-sm transition-all cursor-pointer flex items-center justify-center gap-2 shrink-0 active:scale-95 border border-amber-400"
           >
-            <PlusCircle className="w-5 h-5 text-slate-950" />
+            <PlusCircle className="w-5 h-5 text-slate-950 shrink-0" />
             <span>
               {isAddingCustomService 
                 ? (lang === 'ar' ? 'إغلاق نموذج الإضافة ✖️' : 'Close Form ✖️')
@@ -515,18 +510,18 @@ export default function ClientTab({
         {isAddingCustomService && (
           <form 
             onSubmit={handleCreateAndPublishCustomService}
-            className="bg-[#050814] border-2 border-amber-400/50 p-5 rounded-2xl space-y-4 shadow-inner animate-fade-in"
+            className="bg-slate-50 border-2 border-amber-300 p-5 rounded-2xl space-y-4 shadow-xs animate-fade-in"
           >
-            <div className="flex items-center gap-2 border-b border-gray-800 pb-3">
-              <Sparkles className="w-5 h-5 text-amber-400" />
-              <h4 className="text-sm font-black text-amber-300">
+            <div className="flex items-center gap-2 border-b border-slate-200 pb-3">
+              <Sparkles className="w-5 h-5 text-amber-600" />
+              <h4 className="text-sm font-black text-amber-800">
                 {lang === 'ar' ? 'نموذج إضافة خدمة جديدة ونشرها فوراً للمحادثة الجماعية' : 'Add Custom Service & Publish Form'}
               </h4>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1.5 text-right rtl:text-right ltr:text-left">
-                <label className="text-xs font-bold text-gray-300 block">
+                <label className="text-xs font-bold text-slate-700 block">
                   {lang === 'ar' ? 'اسم / نوع الخدمة الجديدة *' : 'Service Name *'}
                 </label>
                 <input
@@ -535,12 +530,12 @@ export default function ClientTab({
                   placeholder={lang === 'ar' ? 'مثال: تبديل زيت وفلتر متنقل، غسيل سيارة بالموقع...' : 'e.g. Mobile Oil Change, Car Wash...'}
                   value={customServiceName}
                   onChange={(e) => setCustomServiceName(e.target.value)}
-                  className="w-full bg-[#0F1424] border border-gray-700 focus:border-amber-400 rounded-xl px-4 py-2.5 text-xs text-white font-bold outline-none transition-all placeholder:text-gray-500"
+                  className="w-full bg-white border border-slate-300 focus:border-amber-500 rounded-xl px-4 py-2.5 text-xs text-slate-900 font-bold outline-none transition-all placeholder:text-slate-400"
                 />
               </div>
 
               <div className="space-y-1.5 text-right rtl:text-right ltr:text-left">
-                <label className="text-xs font-bold text-gray-300 block">
+                <label className="text-xs font-bold text-slate-700 block">
                   {lang === 'ar' ? 'التكلفة المقدرة (بالشيقل ₪)' : 'Estimated Price (₪)'}
                 </label>
                 <input
@@ -548,13 +543,13 @@ export default function ClientTab({
                   placeholder={lang === 'ar' ? 'مثال: 150 ₪' : 'e.g. 150 ₪'}
                   value={customServicePrice}
                   onChange={(e) => setCustomServicePrice(e.target.value)}
-                  className="w-full bg-[#0F1424] border border-gray-700 focus:border-amber-400 rounded-xl px-4 py-2.5 text-xs text-white font-bold outline-none transition-all placeholder:text-gray-500"
+                  className="w-full bg-white border border-slate-300 focus:border-amber-500 rounded-xl px-4 py-2.5 text-xs text-slate-900 font-bold outline-none transition-all placeholder:text-slate-400"
                 />
               </div>
             </div>
 
             <div className="space-y-1.5 text-right rtl:text-right ltr:text-left">
-              <label className="text-xs font-bold text-gray-300 block">
+              <label className="text-xs font-bold text-slate-700 block">
                 {lang === 'ar' ? 'تفاصيل البلاغ والخدمة المطلوبة' : 'Task & Service Details'}
               </label>
               <textarea
@@ -562,15 +557,15 @@ export default function ClientTab({
                 placeholder={lang === 'ar' ? 'اكتب أي تفاصيل إضافية عن حالة المركبة أو الموقع ليتم تضمينها في البطاقة...' : 'Write any additional details for the task card...'}
                 value={customServiceDetails}
                 onChange={(e) => setCustomServiceDetails(e.target.value)}
-                className="w-full bg-[#0F1424] border border-gray-700 focus:border-amber-400 rounded-xl p-3 text-xs text-white font-bold outline-none transition-all placeholder:text-gray-500 resize-none"
+                className="w-full bg-white border border-slate-300 focus:border-amber-500 rounded-xl p-3 text-xs text-slate-900 font-bold outline-none transition-all placeholder:text-slate-400 resize-none"
               />
             </div>
 
             <button
               type="submit"
-              className="w-full py-3.5 bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black text-xs md:text-sm rounded-xl shadow-lg shadow-emerald-600/30 transition-all cursor-pointer flex items-center justify-center gap-2 active:scale-95 border border-emerald-400"
+              className="w-full py-3.5 bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black text-xs md:text-sm rounded-xl shadow-md transition-all cursor-pointer flex items-center justify-center gap-2 active:scale-95 border border-emerald-500"
             >
-              <Send className="w-4 h-4 text-white animate-pulse" />
+              <Send className="w-4 h-4 text-white animate-pulse shrink-0" />
               <span>{lang === 'ar' ? 'إضافة ونشر هذه الخدمة الجديدة في المحادثة العامة ➕🚀' : 'Add & Publish Service to Group Chat ➕🚀'}</span>
             </button>
           </form>
@@ -578,12 +573,12 @@ export default function ClientTab({
 
         {/* SERVICES GRID WITH DIRECT PUBLISH BUTTON NEXT TO EACH SERVICE */}
         <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h4 className="text-xs font-black text-gray-300 uppercase tracking-wider flex items-center gap-2">
-              <Layers className="w-4 h-4 text-amber-400" />
+          <div className="flex items-center justify-between gap-2">
+            <h4 className="text-xs font-black text-slate-700 uppercase tracking-wider flex items-center gap-2">
+              <Layers className="w-4 h-4 text-amber-600 shrink-0" />
               <span>{lang === 'ar' ? 'خدمات الموقع المتاحة للنشر بنقرة واحدة:' : 'Available Site Services:'}</span>
             </h4>
-            <span className="text-[11px] font-bold text-amber-400 bg-amber-500/10 px-2.5 py-0.5 rounded-full border border-amber-500/20">
+            <span className="text-[11px] font-bold text-amber-800 bg-amber-50 px-2.5 py-0.5 rounded-full border border-amber-200 shrink-0">
               {allDisplayServices.length} {lang === 'ar' ? 'خدمة جاهزة' : 'Services Ready'}
             </span>
           </div>
@@ -592,24 +587,24 @@ export default function ClientTab({
             {allDisplayServices.map((srv) => (
               <div 
                 key={srv.id}
-                className="bg-[#050814] border-2 border-gray-800 hover:border-amber-500/60 p-4 rounded-2xl flex flex-col justify-between gap-3 shadow-lg transition-all group"
+                className="bg-slate-50 border border-slate-200 hover:border-amber-400 p-4 rounded-2xl flex flex-col justify-between gap-3 shadow-xs transition-all group"
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-start gap-3">
-                    <div className="w-10 h-10 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-xl shrink-0 group-hover:scale-110 transition-transform">
+                    <div className="w-10 h-10 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-center text-xl shrink-0 group-hover:scale-110 transition-transform">
                       {srv.icon}
                     </div>
                     <div className="text-right rtl:text-right ltr:text-left space-y-1">
-                      <h5 className="text-sm font-black text-white group-hover:text-amber-400 transition-colors">
+                      <h5 className="text-sm font-black text-slate-900 group-hover:text-amber-700 transition-colors">
                         {srv.title}
                       </h5>
-                      <p className="text-[11px] text-gray-400 font-semibold leading-snug">
+                      <p className="text-[11px] text-slate-600 font-semibold leading-snug">
                         {srv.details}
                       </p>
                     </div>
                   </div>
 
-                  <span className="text-xs font-black text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-1 rounded-xl shrink-0">
+                  <span className="text-xs font-black text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-xl shrink-0">
                     {srv.price}
                   </span>
                 </div>
@@ -618,9 +613,9 @@ export default function ClientTab({
                 <button
                   type="button"
                   onClick={() => publishTaskToGroupChat(srv.title, srv.details, srv.price)}
-                  className="w-full py-3 bg-gradient-to-r from-amber-500 via-orange-500 to-amber-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-black text-xs rounded-xl shadow-md transition-all cursor-pointer flex items-center justify-center gap-2 active:scale-95 border border-amber-300"
+                  className="w-full py-3 bg-gradient-to-r from-amber-500 via-orange-500 to-amber-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-black text-xs rounded-xl shadow-xs transition-all cursor-pointer flex items-center justify-center gap-2 active:scale-95 border border-amber-400"
                 >
-                  <Share2 className="w-4 h-4 text-slate-950" />
+                  <Share2 className="w-4 h-4 text-slate-950 shrink-0" />
                   <span>{lang === 'ar' ? 'نشر هذا البلاغ في المحادثة الجماعية 🚀' : 'Publish Task to Group Chat 🚀'}</span>
                 </button>
               </div>

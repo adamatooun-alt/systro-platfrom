@@ -6,108 +6,44 @@
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
-/* Global typography & uncrowded spacing enhancements (WhatsApp-like clarity & comfort) */
+/* Global typography, light base, & overflow protection */
 html {
   font-size: 16px;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  overflow-x: hidden;
+  background-color: #f8fafc;
 }
 
 body {
-  font-family: 'Cairo', 'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif !important;
-  line-height: 1.7 !important;
-  word-spacing: 0.05em;
-  letter-spacing: 0.015em;
+  font-family: 'Cairo', 'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  line-height: 1.65;
   font-weight: 500;
+  background-color: #f8fafc;
+  color: #0f172a;
+  overflow-x: hidden;
+  top: 0px !important;
 }
 
-/* Headings typography hierarchy */
 h1, h2, h3, h4, h5, h6 {
-  font-family: 'Cairo', sans-serif !important;
-  font-weight: 800 !important;
-  line-height: 1.4 !important;
-  letter-spacing: -0.01em;
+  font-family: 'Cairo', 'Inter', sans-serif;
+  font-weight: 800;
+  line-height: 1.4;
 }
 
-/* Paragraphs & text blocks spacing */
 p, span, label, input, select, textarea, button {
-  font-family: 'Cairo', sans-serif !important;
+  font-family: 'Cairo', 'Inter', sans-serif;
 }
 
-/* Make body paragraphs comfortably spaced */
 p {
-  line-height: 1.75 !important;
-  margin-bottom: 0.5rem;
+  line-height: 1.7;
 }
 
-/* Buttons generous touch targets & uncrowded text */
+/* Allow long labels inside buttons to wrap vertically rather than overflowing horizontally */
 button, .btn {
-  letter-spacing: 0.02em;
   font-weight: 700;
-  white-space: nowrap;
-}
-
-/* Generous spacing between buttons and stacked menu elements */
-.space-y-2 > :not([hidden]) ~ :not([hidden]) {
-  margin-top: 0.875rem !important;
-}
-
-.space-y-3 > :not([hidden]) ~ :not([hidden]) {
-  margin-top: 1.125rem !important;
-}
-
-.space-y-4 > :not([hidden]) ~ :not([hidden]) {
-  margin-top: 1.375rem !important;
-}
-
-.space-y-6 > :not([hidden]) ~ :not([hidden]) {
-  margin-top: 2rem !important;
-}
-
-/* Uncrowded gaps for grids and flex containers */
-.gap-2 {
-  gap: 0.875rem !important;
-}
-
-.gap-3 {
-  gap: 1.125rem !important;
-}
-
-.gap-4 {
-  gap: 1.375rem !important;
-}
-
-.gap-6 {
-  gap: 2rem !important;
-}
-
-/* Increase default card & modal padding for breathing room */
-.p-3 {
-  padding: 0.95rem !important;
-}
-
-.p-4 {
-  padding: 1.35rem !important;
-}
-
-.p-6 {
-  padding: 1.85rem !important;
-}
-
-/* Uncrowd buttons padding */
-.py-2 {
-  padding-top: 0.7rem !important;
-  padding-bottom: 0.7rem !important;
-}
-
-.px-3 {
-  padding-left: 1rem !important;
-  padding-right: 1rem !important;
-}
-
-.px-4 {
-  padding-left: 1.25rem !important;
-  padding-right: 1.25rem !important;
+  white-space: normal;
+  word-break: break-word;
 }
 
 /* Micro-animations */
@@ -157,303 +93,7 @@ button, .btn {
   animation: fade-in 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
-/* =========================================================
-   PREMIUM CHEERFUL BRIGHT LIGHT THEME OVERRIDES (WHITE THEME)
-   ========================================================= */
-
-/* Global backgrounds and layout wrappers - Warm bright orange/cream background */
-body, 
-.min-h-screen,
-.bg-\[\#050505\],
-.bg-\[\#050505\]\/95,
-#support-contact-section,
-.bg-\[\#0D0F1A\],
-.bg-\[\#070A13\] {
-  background: radial-gradient(circle at 50% 0%, #FFF5E6 0%, #FFF7ED 50%, #FFEDD5 100%) !important;
-  background-color: #FFF7ED !important;
-  color: #0F172A !important; /* deep slate for maximum readability */
-}
-
-/* Crisp white cards, drawers, components, sections, and modals with warm orange borders & shadows */
-.bg-\[\#0A0B10\],
-.bg-\[\#0A0B10\]\/95,
-.bg-\[\#0A0B10\]\/90,
-.bg-\[\#0A0B10\]\/75,
-.bg-\[\#0A0B12\],
-.bg-\[\#0A0C14\],
-.bg-\[\#0A0D14\],
-.bg-\[\#0D0F1A\],
-.bg-\[\#0C0E17\],
-.bg-\[\#0E0F17\],
-.bg-\[\#0E1322\],
-.bg-\[\#121522\],
-.bg-\[\#121625\],
-.bg-\[\#090C15\],
-.bg-\[\#0D111E\],
-.bg-\[\#031A17\],
-.bg-\[\#051E1A\],
-.bg-\[\#0B1513\],
-.bg-\[\#0f0f10\],
-.bg-slate-900,
-.bg-slate-950,
-.bg-gray-900,
-.bg-gray-950,
-.bg-black\/40,
-.bg-black\/65,
-.bg-black\/80 {
-  background-color: #FFFFFF !important;
-  box-shadow: 0 12px 35px -8px rgba(234, 88, 12, 0.08), 0 4px 12px -3px rgba(234, 88, 12, 0.04) !important;
-  border-color: #FED7AA !important; /* warm orange-200 border */
-}
-
-/* Inner tables, interactive lists, details blocks, notification items, custom tabs, radar maps - Peach cream white */
-.bg-\[\#0F1424\],
-.bg-\[\#0F1424\]\/60,
-.bg-\[\#0F1424\]\/90,
-.bg-\[\#0F1424\]\/95,
-.bg-\[\#0B0F19\],
-.bg-\[\#0B0E17\],
-.bg-\[\#050814\],
-.bg-\[\#05060A\],
-.bg-\[\#050609\],
-.bg-\[\#05070C\],
-.bg-\[\#07080E\],
-.bg-\[\#0F1017\],
-.bg-\[\#111622\],
-.bg-\[\#111827\],
-.bg-\[\#111827\]\/60,
-.bg-\[\#111827\]\/85,
-.bg-\[\#131a30\],
-.bg-\[\#161C33\],
-.bg-\[\#171C2F\],
-.bg-\[\#1A202C\],
-.bg-\[\#1A2035\],
-.bg-\[\#1E253F\],
-.bg-\[\#1E293B\],
-.bg-\[\#1F2937\],
-.bg-\[\#334155\],
-.bg-\[\#151D33\],
-.bg-\[\#050505\],
-.bg-slate-900\/40 {
-  background-color: #FFF9F2 !important;
-  border-color: #FFE8CC !important;
-}
-
-/* Specialized notification card highlights */
-.bg-\[\#0F291E\] {
-  background-color: #ECFDF5 !important;
-  border-color: #A7F3D0 !important;
-}
-
-.bg-\[\#1E1F30\] {
-  background-color: #EFF6FF !important;
-  border-color: #BFDBFE !important;
-}
-
-/* Light & cheerful overrides for dark gradient banners (e.g., Tech Registration Banner, Workspace Header) */
-[class*="from-emerald-950"],
-[class*="from-[#0D1E16]"] {
-  background: linear-gradient(to right, #ECFDF5, #F0FDF4, #FFFFFF) !important;
-  border-color: #6EE7B7 !important;
-}
-
-[class*="from-amber-950"],
-[class*="from-[#1A140B]"],
-[class*="from-[#0D111E]"] {
-  background: linear-gradient(to right, #FFF7ED, #FFEDD5, #FFFFFF) !important;
-  border-color: #FDBA74 !important;
-}
-
-/* Input fields overrides */
-input, select, textarea {
-  background-color: #FFFFFF !important;
-  border-color: #CBD5E1 !important;
-  color: #0F172A !important;
-}
-input:disabled, select:disabled, textarea:disabled {
-  background-color: #F1F5F9 !important;
-  color: #64748B !important;
-  cursor: not-allowed;
-}
-input:focus, select:focus, textarea:focus {
-  border-color: #F59E0B !important;
-  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.15) !important;
-}
-
-/* Header and navigation bar styles */
-header.sticky,
-header {
-  background-color: rgba(255, 247, 237, 0.92) !important; /* light warm orange translucent */
-  backdrop-filter: blur(12px) !important;
-  border-bottom: 1px solid #FED7AA !important; /* orange-200 */
-}
-
-/* Footer border */
-footer,
-footer.border-t {
-  border-top-color: #FED7AA !important;
-}
-
-/* Border overrides */
-.border-gray-800,
-.border-gray-850,
-.border-gray-900,
-.border-gray-950,
-.border-\[\#1E293B\],
-.border-\[\#1E293B\]\/40,
-.border-\[\#1E293B\]\/50,
-.border-\[\#1E293B\]\/70 {
-  border-color: #FED7AA !important;
-}
-
-/* Headings and primary text colors - Deep Premium Slate for Maximum Readability */
-h1, h2, h3, h4, h5, h6 {
-  color: #0F172A !important;
-}
-
-/* Primary dark text classes */
-.text-slate-900,
-.text-slate-800,
-.text-gray-900,
-.text-gray-800 {
-  color: #0F172A !important;
-}
-
-/* Secondary text colors - Readable Slate */
-.text-slate-700,
-.text-slate-600,
-.text-gray-700,
-.text-gray-600,
-.text-\[\#E2E8F0\],
-.text-gray-200,
-.text-gray-300,
-.text-slate-400 {
-  color: #1E293B !important;
-}
-
-/* Subtext colors */
-.text-gray-400,
-.text-gray-500,
-.text-slate-500 {
-  color: #475569 !important;
-}
-
-/* Text white inside light components default to deep slate, BUT preserved white on dark buttons/badges below */
-.text-white,
-.text-slate-50,
-.text-slate-100,
-.text-slate-200,
-.text-slate-300,
-.text-gray-100 {
-  color: #0F172A !important;
-}
-
-/* Explicitly preserve TRUE WHITE text on dark buttons, dark badges, dark cards & dark tooltips */
-.bg-orange-500,
-.bg-orange-600,
-.bg-emerald-600,
-.bg-blue-600,
-.bg-red-600,
-.bg-slate-900.text-white,
-.bg-black.text-white,
-.bg-amber-600,
-.bg-slate-800 {
-  color: #FFFFFF !important;
-}
-
-/* Specific text color hover states for navigation links */
-.text-gray-400:hover,
-.hover\:text-white:hover {
-  color: #0F172A !important;
-}
-
-/* Amber/Yellow text - Dark amber/golden brown for maximum contrast on light cards */
-.text-amber-200,
-.text-amber-300,
-.text-amber-400,
-.text-yellow-400 {
-  color: #B45309 !important;
-}
-
-.text-amber-500,
-.text-amber-600 {
-  color: #D97706 !important;
-}
-
-/* Preserve black text on bright amber/yellow buttons & badges */
-.bg-amber-500,
-.bg-amber-400,
-.bg-yellow-500,
-.bg-amber-500 *,
-.bg-amber-400 *,
-.bg-yellow-500 * {
-  color: #000000 !important;
-  font-weight: 800 !important;
-}
-
-/* Preserve white text inside dark button children */
-.bg-orange-500 *,
-.bg-orange-600 *,
-.bg-emerald-600 *,
-.bg-blue-600 *,
-.bg-red-600 *,
-.bg-black *,
-.bg-slate-800 * {
-  color: #FFFFFF !important;
-}
-
-/* Fix active and inactive colors for bottom navbar (Mobile) */
-.fixed.bottom-0 {
-  background-color: rgba(255, 255, 255, 0.98) !important;
-  border-top: 1px solid #FED7AA !important;
-  box-shadow: 0 -4px 15px rgba(234, 88, 12, 0.08) !important;
-}
-
-/* Ambient glow accents */
-.bg-amber-500\/10 {
-  background-color: rgba(245, 158, 11, 0.1) !important;
-}
-.border-amber-500\/20 {
-  border-color: rgba(245, 158, 11, 0.2) !important;
-}
-
-.bg-emerald-500\/10 {
-  background-color: rgba(16, 185, 129, 0.1) !important;
-}
-.border-emerald-500\/20 {
-  border-color: rgba(16, 185, 129, 0.2) !important;
-}
-
-.bg-blue-500\/10 {
-  background-color: rgba(59, 130, 246, 0.1) !important;
-}
-.border-blue-500\/20 {
-  border-color: rgba(59, 130, 246, 0.2) !important;
-}
-
-.bg-red-500\/10 {
-  background-color: rgba(239, 68, 68, 0.1) !important;
-}
-.border-red-500\/20 {
-  border-color: rgba(239, 68, 68, 0.2) !important;
-}
-
-/* Adjust map overlay color for Light Theme */
-.absolute.inset-0.bg-black\/60 {
-  background-color: rgba(255, 255, 255, 0.65) !important;
-  backdrop-filter: blur(1px) !important;
-}
-.absolute.inset-0.bg-black\/60 p {
-  color: #0F172A !important;
-}
-
-/* Support section elements automatically inherit beautiful high-contrast text color on light backgrounds */
-
-/* =========================================================
-   GOOGLE TRANSLATE PREMIUM CLEAN CUSTOM STYLE OVERRIDES
-   ========================================================= */
-
-/* Hide Google Translate top frame header and banners to prevent layout shifting */
+/* Google Translate Light Theme Styles */
 .goog-te-banner-frame.skiptranslate,
 .goog-te-banner-frame,
 #goog-gt-tt,
@@ -461,14 +101,9 @@ h1, h2, h3, h4, h5, h6 {
   display: none !important;
 }
 
-body {
-  top: 0px !important;
-}
-
-/* Beautiful custom container design for the Google Translate Simple layout dropdown selection element */
 .goog-te-gadget-simple {
-  background-color: #FFFFFF !important;
-  border: 1px solid #FED7AA !important; /* orange-200 */
+  background-color: #ffffff !important;
+  border: 1px solid #e2e8f0 !important;
   padding: 8px 12px !important;
   border-radius: 12px !important;
   font-family: inherit !important;
@@ -476,25 +111,26 @@ body {
   display: inline-flex !important;
   align-items: center !important;
   gap: 6px !important;
-  color: #431407 !important;
-  box-shadow: 0 4px 12px -2px rgba(234, 88, 12, 0.08) !important;
+  color: #0f172a !important;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06) !important;
   cursor: pointer !important;
   transition: all 0.2s ease-in-out !important;
 }
 
 .goog-te-gadget-simple:hover {
-  border-color: #F97316 !important; /* orange-500 hover state */
-  transform: translateY(-1px) !important;
-  box-shadow: 0 6px 16px -1px rgba(234, 88, 12, 0.12) !important;
+  border-color: #f59e0b !important;
 }
 
-.goog-te-gadget-simple img {
-  display: none !important; /* hide default Google Translate logo since we have a modern Globe icon */
+.goog-te-gadget-simple img,
+.goog-te-menu-value img {
+  display: none !important;
 }
 
-.goog-te-gadget-simple span {
-  color: #431407 !important;
+.goog-te-gadget-simple span,
+.goog-te-menu-value span {
+  color: #0f172a !important;
   font-weight: 700 !important;
+  text-decoration: none !important;
 }
 
 .goog-te-menu-value {
@@ -503,20 +139,9 @@ body {
   margin: 0 !important;
 }
 
-.goog-te-menu-value span {
-  color: #431407 !important;
-  text-decoration: none !important;
-}
-
-.goog-te-menu-value img {
-  display: none !important; /* remove native triangle icon */
-}
-
-/* Make google translate frame elements clean and beautiful */
 iframe.goog-te-menu-frame {
-  box-shadow: 0 10px 25px -5px rgba(0,0,0,0.1), 0 8px 10px -6px rgba(0,0,0,0.1) !important;
-  border: 1px solid #FFD8A8 !important;
+  box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.12) !important;
+  border: 1px solid #e2e8f0 !important;
   border-radius: 16px !important;
   overflow: hidden !important;
 }
-
