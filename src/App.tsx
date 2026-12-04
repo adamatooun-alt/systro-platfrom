@@ -119,7 +119,8 @@ import {
   getUserToken,
   clearUserToken,
   getAdminHeaders,
-  getSessionHeaders
+  getSessionHeaders,
+  safeParseJson
 } from './utils/authFetch';
 
 enum OperationType {
@@ -4299,22 +4300,25 @@ export default function App() {
     try {
       const response = await fetch('/api/send-otp', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'Accept-Language': lang },
         body: JSON.stringify({ email: enteredEmail.trim() })
       });
 
-      const data = await response.json();
-      if (response.ok && data.success) {
+      const parsed = await safeParseJson(response);
+      const data = parsed.data;
+      if (parsed.ok && data?.success && data?.sentViaSmtp === true) {
         setOtpSentToEmail(true);
         setOtpCodeInput('');
         triggerToast(lang === 'ar' 
           ? 'تم إرسال رمز التحقق لبريدك الإلكتروني الحقيقي بنجاح! ✉️' 
           : 'Verification code sent to your real email inbox successfully! ✉️', 'success');
       } else {
-        triggerToast(data.error || (lang === 'ar' ? 'فشل إرسال رمز التحقق!' : 'Failed to send verification code!'), 'error');
+        const fallbackMsg = parsed.isHtmlError
+          ? (lang === 'ar' ? 'خادم إرسال البريد غير متاح حالياً، يرجى استخدام الهاتف أو الضيف.' : 'Email endpoint unavailable; please use Phone or Guest login.')
+          : (lang === 'ar' ? 'فشل إرسال رمز التحقق!' : 'Failed to send verification code!');
+        triggerToast(data?.error || fallbackMsg, 'error');
       }
-    } catch (err) {
-      console.error("Error calling send-otp:", err);
+    } catch {
       triggerToast(lang === 'ar' ? 'خطأ في الاتصال بالخادم!' : 'Server connection error!', 'error');
     } finally {
       setIsOtpSending(false);
@@ -4332,12 +4336,13 @@ export default function App() {
     try {
       const response = await fetch('/api/verify-otp', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'Accept-Language': lang },
         body: JSON.stringify({ email: enteredEmail.trim(), code: otpCodeInput.trim() })
       });
 
-      const data = await response.json();
-      if (response.ok && data.success) {
+      const parsed = await safeParseJson(response);
+      const data = parsed.data;
+      if (parsed.ok && data?.success) {
         if (data.token) {
           setUserToken(data.token);
         }
@@ -4352,10 +4357,9 @@ export default function App() {
         setOtpCodeInput('');
         setOtpSentToEmail(false);
       } else {
-        triggerToast(data.error || (lang === 'ar' ? 'رمز التحقق غير صحيح!' : 'Incorrect verification code!'), 'error');
+        triggerToast(data?.error || (lang === 'ar' ? 'رمز التحقق غير صحيح!' : 'Incorrect verification code!'), 'error');
       }
-    } catch (err) {
-      console.error("Error calling verify-otp:", err);
+    } catch {
       triggerToast(lang === 'ar' ? 'خطأ في الاتصال بالخادم!' : 'Server connection error!', 'error');
     }
   };
@@ -4374,8 +4378,9 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ phone: phoneNumber.trim() })
       });
-      const data = await response.json();
-      if (response.ok && data.success) {
+      const parsed = await safeParseJson(response);
+      const data = parsed.data;
+      if (parsed.ok && data?.success) {
         setOtpSent(true);
         triggerToast(lang === 'ar' ? 'تم إرسال رمز التحقق عبر SMS إلى هاتفك!' : 'Verification OTP sent to your phone via SMS!', 'success');
       } else {
@@ -4399,8 +4404,9 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ phone: phoneNumber.trim(), code: otpCode.trim() })
       });
-      const data = await response.json();
-      if (response.ok && data.success) {
+      const parsed = await safeParseJson(response);
+      const data = parsed.data;
+      if (parsed.ok && data?.success) {
         if (data.token) {
           setUserToken(data.token);
         }
@@ -4955,7 +4961,7 @@ export default function App() {
 
       {/* Dynamic Toast Alerts */}
       {toast && (
-        <div className={`fixed top-6 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 p-4 px-6 rounded-2xl border shadow-xl backdrop-blur-md animate-fade-in transition-all ${
+        <div className={`fixed top-6 left-1/2 -translate-x-1/2 z-[150] flex items-center gap-3 p-4 px-6 rounded-2xl border shadow-xl backdrop-blur-md animate-fade-in transition-all ${
           toast.type === 'success' 
             ? 'bg-emerald-50 border-emerald-200 text-emerald-900' 
             : toast.type === 'warning'

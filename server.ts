@@ -200,11 +200,73 @@ function isSmtpConfigured(): { configured: boolean; host: string; port: string; 
   return { configured, host, port, user, pass, from: from || 'Systro Rescue Network <no-reply@systro.live>' };
 }
 
-async function sendVerificationEmail(email: string, code: string): Promise<{ ok: boolean; error?: string }> {
+let smtpQuotaBlockedUntil = 0;
+
+function classifySmtpError(error: any): {
+  code: 'SMTP_QUOTA_EXCEEDED' | 'SMTP_AUTH_FAILED' | 'SMTP_ERROR';
+  status: number;
+  messageAr: string;
+  messageEn: string;
+} {
+  const msg = String(error?.message || error?.response || '').toLowerCase();
+  if (
+    msg.includes('550') ||
+    msg.includes('5.4.5') ||
+    msg.includes('daily user sending limit') ||
+    msg.includes('sending limit exceeded') ||
+    msg.includes('quota')
+  ) {
+    smtpQuotaBlockedUntil = Date.now() + 15 * 60 * 1000;
+    return {
+      code: 'SMTP_QUOTA_EXCEEDED',
+      status: 503,
+      messageAr: 'تم تجاوز الحد اليومي لإرسال البريد في حساب SMTP (Gmail 550-5.4.5). يرجى التبديل إلى مزود بريد مخصص (مثل Resend أو Brevo) أو تسجيل الدخول برقم الهاتف / الضيف.',
+      messageEn: 'Daily email sending quota exceeded on the SMTP account (550-5.4.5). Switch to a transactional SMTP provider (e.g. Resend or Brevo) or sign in with Phone/Guest.'
+    };
+  }
+  if (msg.includes('535') || msg.includes('eauth') || msg.includes('invalid login') || msg.includes('username and password not accepted')) {
+    return {
+      code: 'SMTP_AUTH_FAILED',
+      status: 502,
+      messageAr: 'تعذر توثيق خادم البريد SMTP. يرجى التحقق من SMTP_USER و SMTP_PASS.',
+      messageEn: 'SMTP authentication failed. Please check SMTP_USER and SMTP_PASS.'
+    };
+  }
+  return {
+    code: 'SMTP_ERROR',
+    status: 502,
+    messageAr: 'تعذر إرسال البريد الإلكتروني عبر خادم SMTP حالياً. يرجى المحاولة لاحقاً.',
+    messageEn: 'Unable to send email via SMTP server right now. Please try again later.'
+  };
+}
+
+async function sendVerificationEmail(email: string, code: string): Promise<{
+  ok: boolean;
+  code?: string;
+  status?: number;
+  error?: string;
+  errorAr?: string;
+}> {
   const smtp = isSmtpConfigured();
 
   if (!smtp.configured) {
-    return { ok: false, error: 'SMTP configuration is missing on the server' };
+    return {
+      ok: false,
+      code: 'SMTP_NOT_CONFIGURED',
+      status: 503,
+      error: 'SMTP configuration is missing on the server',
+      errorAr: 'خادم البريد SMTP غير مهيأ على الخادم.'
+    };
+  }
+
+  if (smtpQuotaBlockedUntil > Date.now()) {
+    return {
+      ok: false,
+      code: 'SMTP_QUOTA_EXCEEDED',
+      status: 503,
+      error: 'Daily email sending quota exceeded on the SMTP account (550-5.4.5). Please try later or use Phone/Guest login.',
+      errorAr: 'تم تجاوز الحد اليومي لإرسال البريد في حساب SMTP (Gmail 550-5.4.5). يرجى المحاولة لاحقاً أو استخدام الدخول عبر الهاتف / الضيف.'
+    };
   }
 
   try {
@@ -252,8 +314,14 @@ async function sendVerificationEmail(email: string, code: string): Promise<{ ok:
     });
     return { ok: true };
   } catch (error: any) {
-    console.error("Error sending SMTP email:", error?.message || 'Unknown error');
-    return { ok: false, error: 'SMTP dispatch failed' };
+    const classified = classifySmtpError(error);
+    return {
+      ok: false,
+      code: classified.code,
+      status: classified.status,
+      error: classified.messageEn,
+      errorAr: classified.messageAr
+    };
   }
 }
 
@@ -398,24 +466,50 @@ async function startServer() {
     res.json({ success: true });
   });
 
+  // Helper to select localized response message
+  const getReqLang = (req: express.Request): 'ar' | 'he' | 'en' => {
+    const al = String(req.headers['accept-language'] || '').toLowerCase();
+    if (al.startsWith('he')) return 'he';
+    if (al.startsWith('en')) return 'en';
+    return 'ar';
+  };
+
   // POST endpoint to send OTP
   app.post('/api/send-otp', async (req, res) => {
+    const lang = getReqLang(req);
+    const msg = (ar: string, he: string, en: string) => (lang === 'ar' ? ar : lang === 'he' ? he : en);
+
     const { email } = req.body || {};
     if (!email || typeof email !== 'string' || !email.includes('@')) {
-      res.status(400).json({ error: req.headers['accept-language']?.includes('ar') ? 'يرجى إدخال بريد إلكتروني صحيح' : 'Please provide a valid email address' });
+      res.status(400).json({
+        code: 'INVALID_EMAIL',
+        error: msg('يرجى إدخال بريد إلكتروني صحيح.', 'אנא הזן כתובת אימייל תקינה.', 'Please provide a valid email address.')
+      });
       return;
     }
 
     const normalizedEmail = email.trim().toLowerCase();
     if (!checkRateLimit(`otp:${normalizedEmail}`, 5, 10 * 60 * 1000)) {
-      res.status(429).json({ error: 'Too many verification code requests. Please try again later.' });
+      res.status(429).json({
+        code: 'OTP_RATE_LIMIT',
+        error: msg(
+          'تم إرسال عدة رموز مؤخراً لهذا البريد. يرجى الانتظار قليلاً ثم المحاولة مرة أخرى.',
+          'נשלחו יותר מדי בקשות קוד לאימייל זה. אנא המתן ונסה שוב מאוחר יותר.',
+          'Too many verification code requests. Please wait a few minutes before retrying.'
+        )
+      });
       return;
     }
 
     const smtp = isSmtpConfigured();
     if (!smtp.configured) {
       res.status(503).json({
-        error: 'خادم البريد SMTP غير مهيأ على الخادم. يرجى تهيئة متغيرات البيئة SMTP_HOST و SMTP_USER و SMTP_PASS.'
+        code: 'SMTP_NOT_CONFIGURED',
+        error: msg(
+          'إعدادات خادم البريد (SMTP) غير مكتملة على الخادم. يرجى تهيئة SMTP_HOST و SMTP_USER و SMTP_PASS.',
+          'הגדרות שרת הדואר (SMTP) חסרות בשרת. יש להגדיר SMTP_HOST, SMTP_USER ו-SMTP_PASS.',
+          'SMTP email server settings are incomplete on the server. Please configure SMTP_HOST, SMTP_USER, and SMTP_PASS.'
+        )
       });
       return;
     }
@@ -430,8 +524,16 @@ async function startServer() {
     const result = await sendVerificationEmail(normalizedEmail, code);
     if (!result.ok) {
       otpStore.delete(normalizedEmail);
-      res.status(500).json({
-        error: 'فشل إرسال رمز التحقق إلى بريدك الإلكتروني. يرجى مراجعة إعدادات الـ SMTP.'
+      const errText = lang === 'ar'
+        ? (result.errorAr || 'فشل إرسال رمز التحقق إلى بريدك الإلكتروني.')
+        : lang === 'he'
+        ? (result.code === 'SMTP_QUOTA_EXCEEDED'
+            ? 'חרגת ממכסת השליחה היומית של שרת ה-SMTP (Gmail 550-5.4.5). אנא השתמש בספק SMTP ייעודי או התחבר עם טלפון/אורח.'
+            : (result.error || 'שליחת קוד האימות לאימייל נכשלה.'))
+        : (result.error || 'Failed to send verification code to your email.');
+      res.status(result.status || 502).json({
+        code: result.code || 'SMTP_ERROR',
+        error: errText
       });
       return;
     }
@@ -439,17 +541,24 @@ async function startServer() {
     res.json({
       success: true,
       sentViaSmtp: true,
-      message: 'تم إرسال رمز التحقق بنجاح!'
+      expiresInSeconds: 600,
+      message: msg('تم إرسال رمز التحقق إلى بريدك الإلكتروني بنجاح!', 'קוד האימות נשלח לאימייל שלך בהצלחה!', 'Verification code sent successfully!')
     });
   });
 
   // POST endpoint to verify OTP
   app.post('/api/verify-otp', (req, res) => {
+    const lang = getReqLang(req);
+    const msg = (ar: string, he: string, en: string) => (lang === 'ar' ? ar : lang === 'he' ? he : en);
+
     const { email, code, otp } = req.body || {};
     const rawCode = code || otp;
 
     if (!email || !rawCode) {
-      res.status(400).json({ error: 'Email and verification code are required' });
+      res.status(400).json({
+        code: 'OTP_REQUIRED',
+        error: msg('يرجى إدخال البريد الإلكتروني ورمز التحقق.', 'יש להזין כתובת אימייל וקוד אימות.', 'Email and verification code are required.')
+      });
       return;
     }
 
@@ -458,13 +567,27 @@ async function startServer() {
     const saved = otpStore.get(normalizedEmail);
 
     if (!saved) {
-      res.status(400).json({ error: 'No active verification request found or it expired.' });
+      res.status(400).json({
+        code: 'OTP_NOT_FOUND',
+        error: msg(
+          'لا يوجد رمز تحقق نشط لهذا البريد أو انتهت صلاحيته. يرجى طلب رمز جديد.',
+          'לא נמצא קוד אימות פעיל או שפג תוקפו. אנא בקש קוד חדש.',
+          'No active verification code found or it has expired. Please request a new code.'
+        )
+      });
       return;
     }
 
     if (Date.now() > saved.expiresAt) {
       otpStore.delete(normalizedEmail);
-      res.status(400).json({ error: 'Verification code has expired.' });
+      res.status(400).json({
+        code: 'OTP_EXPIRED',
+        error: msg(
+          'انتهت صلاحية رمز التحقق (10 دقائق). يرجى الضغط على «إعادة إرسال الرمز» لطلب رمز جديد.',
+          'תוקף קוד האימות פג. אנא לחץ על שלח קוד מחדש לקבלת קוד חדש.',
+          'Verification code has expired. Please click Resend to request a new code.'
+        )
+      });
       return;
     }
 
@@ -472,8 +595,24 @@ async function startServer() {
       saved.attempts += 1;
       if (saved.attempts >= 5) {
         otpStore.delete(normalizedEmail);
+        res.status(400).json({
+          code: 'OTP_ATTEMPTS_EXCEEDED',
+          error: msg(
+            'تم إدخال رمز خاطئ 5 مرات. تم إلغاء الرمز الحالي، يرجى طلب رمز تحقق جديد.',
+            'הוזן קוד שגוי 5 פעמים. הקוד הנוכחי בוטל, אנא בקש קוד חדש.',
+            'Too many incorrect attempts. Current code invalidated; please request a new code.'
+          )
+        });
+        return;
       }
-      res.status(400).json({ error: 'Incorrect verification code.' });
+      res.status(400).json({
+        code: 'OTP_INCORRECT',
+        error: msg(
+          `رمز التحقق غير صحيح (تبقّى ${5 - saved.attempts} محاولات).`,
+          `קוד האימות שגוי (נותרו ${5 - saved.attempts} ניסיונות).`,
+          `Incorrect verification code (${5 - saved.attempts} attempts remaining).`
+        )
+      });
       return;
     }
 
@@ -1406,6 +1545,7 @@ async function startServer() {
       return;
     }
 
+    smtpQuotaBlockedUntil = 0;
     try {
       const transporter = nodemailer.createTransport({
         host: smtp.host,
@@ -1445,9 +1585,10 @@ async function startServer() {
 
       res.json({ success: true, message: `Test email sent successfully to ${testEmail.trim()}!` });
     } catch (error: any) {
-      console.error("Test SMTP error:", error?.message || 'Unknown error');
-      res.status(500).json({
-        error: 'Failed to authenticate or send email via SMTP server.'
+      const classified = classifySmtpError(error);
+      res.status(classified.status).json({
+        code: classified.code,
+        error: classified.messageEn
       });
     }
   });
@@ -1560,19 +1701,36 @@ async function startServer() {
     const safeLocation = escapeHtml(lang === 'ar' ? requestDetails.arLocationName || requestDetails.locationName : requestDetails.locationName);
     const safeDescription = escapeHtml(requestDetails.description || 'لا توجد تفاصيل إضافية');
 
-    for (const tech of technicians.slice(0, 25)) {
-      if (tech.notifyEmail && tech.email && smtp.configured) {
-        try {
-          const transporter = nodemailer.createTransport({
-            host: smtp.host,
-            port: Number(smtp.port) || 587,
-            secure: Number(smtp.port) === 465,
-            auth: { user: smtp.user, pass: smtp.pass }
-          });
+    let emailQuotaHit = smtpQuotaBlockedUntil > Date.now();
+    const sharedTransporter = (smtp.configured && !emailQuotaHit)
+      ? nodemailer.createTransport({
+          host: smtp.host,
+          port: Number(smtp.port) || 587,
+          secure: Number(smtp.port) === 465,
+          auth: { user: smtp.user, pass: smtp.pass },
+          tls: { rejectUnauthorized: false },
+          connectionTimeout: 10000,
+          greetingTimeout: 10000,
+          socketTimeout: 15000
+        })
+      : null;
 
-          await transporter.sendMail({
+    if (emailQuotaHit) {
+      errors.push('SMTP daily sending limit currently cooling down');
+    }
+
+    for (const tech of technicians.slice(0, 25)) {
+      const techEmailClean = String(tech.email || '').trim().toLowerCase();
+      const isSyntheticDemoEmail =
+        !techEmailClean.includes('@') ||
+        techEmailClean.endsWith('@systro.live') ||
+        techEmailClean.endsWith('@example.com');
+
+      if (tech.notifyEmail && techEmailClean && !isSyntheticDemoEmail && sharedTransporter && !emailQuotaHit) {
+        try {
+          await sharedTransporter.sendMail({
             from: smtp.from,
-            to: String(tech.email).trim(),
+            to: techEmailClean,
             subject: lang === 'ar'
               ? `نداء استغاثة عاجل [السعر: ${displayedPrice} ₪]: مطلوب ${serviceName}`
               : `Live Dispatch Alert [Price: ${displayedPrice} ₪]: Emergency ${serviceName} requested`,
@@ -1601,8 +1759,14 @@ async function startServer() {
             `
           });
           emailsSent++;
-        } catch {
-          errors.push(`Email dispatch failed for a recipient`);
+        } catch (err: any) {
+          const classified = classifySmtpError(err);
+          if (classified.code === 'SMTP_QUOTA_EXCEEDED') {
+            emailQuotaHit = true;
+            errors.push(classified.messageEn);
+          } else {
+            errors.push('Email dispatch failed for a recipient');
+          }
         }
       }
 
@@ -1848,6 +2012,18 @@ async function startServer() {
       alert.resolved = true;
     }
     res.json({ success: true, message: 'Alert resolved' });
+  });
+
+  // Guarantee /api/* always returns JSON rather than falling through to SPA HTML
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found' });
+  });
+  app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (req.path.startsWith('/api')) {
+      res.status(err?.status || 500).json({ error: err?.message || 'Internal server error' });
+      return;
+    }
+    next(err);
   });
 
   // Setup Vite middleware in development or serve static files in production

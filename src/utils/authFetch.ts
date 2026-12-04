@@ -46,3 +46,30 @@ export function getSessionHeaders(extra?: Record<string, string>): Record<string
 export function getAuthHeaders(preferAdmin = false, extra?: Record<string, string>): Record<string, string> {
   return preferAdmin ? getAdminHeaders(extra) : getSessionHeaders(extra);
 }
+
+export async function safeParseJson<T = any>(response: Response): Promise<{
+  ok: boolean;
+  status: number;
+  data: T | null;
+  isHtmlError: boolean;
+}> {
+  let rawText = '';
+  try {
+    rawText = await response.text();
+  } catch {
+    return { ok: false, status: response.status, data: null, isHtmlError: false };
+  }
+  const trimmed = rawText.trim();
+  if (!trimmed) {
+    return { ok: response.ok, status: response.status, data: null, isHtmlError: false };
+  }
+  if (trimmed.startsWith('<')) {
+    return { ok: false, status: response.status, data: null, isHtmlError: true };
+  }
+  try {
+    const parsed = JSON.parse(trimmed) as T;
+    return { ok: response.ok, status: response.status, data: parsed, isHtmlError: false };
+  } catch {
+    return { ok: false, status: response.status, data: null, isHtmlError: false };
+  }
+}

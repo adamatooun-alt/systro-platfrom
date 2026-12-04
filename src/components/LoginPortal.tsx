@@ -1,6 +1,6 @@
 import React from 'react';
 import { ShieldCheck, AlertTriangle, AlertCircle, Activity, X, Mail, CheckCircle2, Lock } from 'lucide-react';
-import { setUserToken } from '../utils/authFetch';
+import { setUserToken, safeParseJson } from '../utils/authFetch';
 
 interface LoginPortalProps {
   lang: 'ar' | 'en' | 'he';
@@ -47,6 +47,7 @@ export default function LoginPortal({
   const [appleOtpCode, setAppleOtpCode] = React.useState('');
   const [appleOtpSending, setAppleOtpSending] = React.useState(false);
   const [appleOtpVerifying, setAppleOtpVerifying] = React.useState(false);
+  const [appleInlineError, setAppleInlineError] = React.useState<string | null>(null);
   const [acceptedTerms, setAcceptedTerms] = React.useState(false);
   const [showTermsModal, setShowTermsModal] = React.useState(false);
 
@@ -55,10 +56,12 @@ export default function LoginPortal({
   const [fallbackOtpCode, setFallbackOtpCode] = React.useState('');
   const [fallbackOtpSending, setFallbackOtpSending] = React.useState(false);
   const [fallbackOtpVerifying, setFallbackOtpVerifying] = React.useState(false);
+  const [fallbackInlineError, setFallbackInlineError] = React.useState<string | null>(null);
   const [resendCooldown, setResendCooldown] = React.useState(0);
 
   const handleEmailChange = (val: string) => {
     setCustomEmail(val);
+    setFallbackInlineError(null);
     if (val.includes('@')) {
       const localPart = val.split('@')[0];
       const generatedName = localPart
@@ -77,12 +80,14 @@ export default function LoginPortal({
       setCustomEmail(sessionStorage.getItem('systro_saved_google_email') || '');
       setFallbackOtpSent(false);
       setFallbackOtpCode('');
+      setFallbackInlineError(null);
       setResendCooldown(0);
     } else {
       setCustomName('');
       setCustomEmail('');
       setFallbackOtpSent(false);
       setFallbackOtpCode('');
+      setFallbackInlineError(null);
       setResendCooldown(0);
     }
   }, [showGoogleFallbackModal]);
@@ -93,11 +98,13 @@ export default function LoginPortal({
       setAppleEmail(sessionStorage.getItem('systro_saved_apple_email') || '');
       setAppleOtpSent(false);
       setAppleOtpCode('');
+      setAppleInlineError(null);
     } else {
       setAppleName('');
       setAppleEmail('');
       setAppleOtpSent(false);
       setAppleOtpCode('');
+      setAppleInlineError(null);
     }
   }, [showAppleFallbackModal]);
 
@@ -120,28 +127,27 @@ export default function LoginPortal({
   }, [fallbackOtpSent]);
 
   const handleSendFallbackOtp = async () => {
+    setFallbackInlineError(null);
     const trimmedEmail = customEmail.trim();
     if (!trimmedEmail || !trimmedEmail.includes('@')) {
-      triggerToast(
-        lang === 'ar' 
-          ? 'يرجى إدخال بريد إلكتروني صحيح!' 
-          : lang === 'he'
-          ? 'אנא הזן כתובת אימייל תקינה!'
-          : 'Please enter a valid email address!', 
-        'warning'
-      );
+      const errMsg = lang === 'ar'
+        ? 'يرجى إدخال بريد إلكتروني صحيح!'
+        : lang === 'he'
+        ? 'אנא הזן כתובת אימייל תקינה!'
+        : 'Please enter a valid email address!';
+      setFallbackInlineError(errMsg);
+      triggerToast(errMsg, 'warning');
       return;
     }
 
-    if (!acceptedTerms) {
-      triggerToast(
-        lang === 'ar' 
-          ? 'يجب الموافقة على شروط الخدمة وسياسة الخصوصية للمتابعة! 📜' 
-          : lang === 'he'
-          ? 'עליך להסכים לתנאי השימוש ומדיניות הפרטיות כדי להמשיך! 📜'
-          : 'You must agree to the Terms of Service & Privacy Policy to proceed! 📜', 
-        'warning'
-      );
+    if (!fallbackOtpSent && !acceptedTerms) {
+      const errMsg = lang === 'ar'
+        ? 'يجب الموافقة على شروط الخدمة وسياسة الخصوصية للمتابعة! 📜'
+        : lang === 'he'
+        ? 'עליך להסכים לתנאי השימוש ומדיניות הפרטיות כדי להמשיך! 📜'
+        : 'You must agree to the Terms of Service & Privacy Policy to proceed! 📜';
+      setFallbackInlineError(errMsg);
+      triggerToast(errMsg, 'warning');
       return;
     }
 
@@ -149,44 +155,68 @@ export default function LoginPortal({
     try {
       const response = await fetch('/api/send-otp', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept-Language': lang
+        },
         body: JSON.stringify({ email: trimmedEmail })
       });
 
-      const data = await response.json();
-      if (response.ok && data.success) {
+      const parsed = await safeParseJson(response);
+      const data = parsed.data;
+      if (parsed.ok && data?.success && data?.sentViaSmtp === true) {
         setFallbackOtpSent(true);
-        setResendCooldown(600); // 10 minutes
+        setResendCooldown(60);
         setFallbackOtpCode('');
+        setFallbackInlineError(null);
         triggerToast(
-          lang === 'ar' 
-            ? 'تم إرسال رمز التحقق لبريدك الإلكتروني بنجاح! ✉️ يرجى إدخاله في خانة الرمز للتحقق.' 
+          lang === 'ar'
+            ? 'تم إرسال رمز التحقق لبريدك الإلكتروني بنجاح! ✉️ يرجى إدخاله في خانة الرمز للتحقق.'
             : lang === 'he'
             ? 'קוד האימות נשלח לאימייל שלך בהצלחה! ✉️'
-            : 'Verification code sent to your email inbox successfully! ✉️ Please enter it in the code field.', 
+            : 'Verification code sent to your email inbox successfully! ✉️ Please enter it below.',
           'success'
         );
       } else {
-        triggerToast(data.error || (lang === 'ar' ? 'فشل إرسال رمز التحقق!' : 'Failed to send verification code!'), 'error');
+        const fallbackMsg = parsed.isHtmlError
+          ? (lang === 'ar'
+              ? 'خادم إرسال البريد غير متاح حالياً على هذا الرابط، يرجى التحقق من نشر الخادم أو الدخول عبر الهاتف / الضيف.'
+              : lang === 'he'
+              ? 'שרת השליחה אינו זמין כרגע בכתובת זו.'
+              : 'Email server endpoint is unavailable right now; please use Phone or Guest login.')
+          : (lang === 'ar' ? 'تعذر إرسال رمز التحقق حالياً!' : lang === 'he' ? 'שליחת קוד האימות נכשלה!' : 'Failed to send verification code!');
+        const msgText = data?.error || fallbackMsg;
+        setFallbackInlineError(msgText);
+        triggerToast(msgText, 'error');
       }
-    } catch (err) {
-      console.error("Error sending fallback OTP:", err);
-      triggerToast(lang === 'ar' ? 'فشل في الاتصال بالخادم لإرسال الرمز!' : 'Failed to connect to server to send code!', 'error');
+    } catch {
+      const netMsg = lang === 'ar'
+        ? 'فشل في الاتصال بالخادم لإرسال الرمز!'
+        : lang === 'he'
+        ? 'שגיאת חיבור לשרת לשליחת הקוד!'
+        : 'Failed to connect to server to send code!';
+      setFallbackInlineError(netMsg);
+      triggerToast(netMsg, 'error');
     } finally {
       setFallbackOtpSending(false);
     }
   };
 
-  const handleVerifyFallbackOtp = async () => {
+  const handleVerifyFallbackOtp = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setFallbackInlineError(null);
     const trimmedEmail = customEmail.trim();
-    const trimmedName = customName.trim() || (lang === 'ar' ? "مستخدم سيسترو" : lang === 'he' ? "משתמש سيסטרו" : "Systro User");
+    const trimmedName = customName.trim() || (lang === 'ar' ? 'مستخدم سيسترو' : lang === 'he' ? 'משתמש سيסטרו' : 'Systro User');
     const enteredCode = fallbackOtpCode.trim();
 
-    if (!enteredCode) {
-      triggerToast(
-        lang === 'ar' ? 'يرجى إدخال رمز التحقق المستلم!' : lang === 'he' ? 'אנא הזן את קود האימות שהתקבל!' : 'Please enter the verification code!', 
-        'warning'
-      );
+    if (enteredCode.length < 6) {
+      const warnMsg = lang === 'ar'
+        ? 'يرجى إدخال رمز التحقق المكون من 6 أرقام!'
+        : lang === 'he'
+        ? 'אנא הזן את קוד האימות בן 6 הספרות!'
+        : 'Please enter the 6-digit verification code!';
+      setFallbackInlineError(warnMsg);
+      triggerToast(warnMsg, 'warning');
       return;
     }
 
@@ -195,34 +225,42 @@ export default function LoginPortal({
     try {
       const response = await fetch('/api/verify-otp', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept-Language': lang
+        },
         body: JSON.stringify({ email: trimmedEmail, code: enteredCode })
       });
 
-      const data = await response.json();
-      if (response.ok && data.success) {
+      const parsed = await safeParseJson(response);
+      const data = parsed.data;
+      if (parsed.ok && data?.success) {
         if (data.token) {
           setUserToken(data.token);
         }
         sessionStorage.setItem('systro_saved_google_email', trimmedEmail);
         sessionStorage.setItem('systro_saved_google_name', trimmedName);
 
+        setFallbackInlineError(null);
         setShowGoogleFallbackModal(false);
         await handleGoogleSignIn(trimmedEmail, trimmedName, true);
         triggerToast(
-          lang === 'ar' 
-            ? `تم التحقق من حسابك وتأكيده بنجاح! 🔐` 
+          lang === 'ar'
+            ? 'تم التحقق من حسابك وتأكيده بنجاح! 🔐'
             : lang === 'he'
-            ? `חשבונך אומת והתחברת בהצלחה! 🔐`
-            : `Account verified and logged in successfully! 🔐`, 
+            ? 'חשבונך אומת והתחברת בהצלחה! 🔐'
+            : 'Account verified and logged in successfully! 🔐',
           'success'
         );
       } else {
-        triggerToast(data.error || (lang === 'ar' ? 'رمز التحقق غير صحيح!' : lang === 'he' ? 'קוד האימות אינו תקין!' : 'Incorrect verification code!'), 'error');
+        const errMsg = data?.error || (lang === 'ar' ? 'رمز التحقق غير صحيح أو منتهي الصلاحية!' : lang === 'he' ? 'קוד האימות שגוי או שפג תוקפו!' : 'Incorrect or expired verification code!');
+        setFallbackInlineError(errMsg);
+        triggerToast(errMsg, 'error');
       }
-    } catch (err) {
-      console.error("Error verifying fallback OTP:", err);
-      triggerToast(lang === 'ar' ? 'خطأ في الاتصال بالخادم!' : lang === 'he' ? 'שגיאת חיבור לשרת!' : 'Server connection error!', 'error');
+    } catch {
+      const connMsg = lang === 'ar' ? 'خطأ في الاتصال بالخادم!' : lang === 'he' ? 'שגיאת חיבור לשרת!' : 'Server connection error!';
+      setFallbackInlineError(connMsg);
+      triggerToast(connMsg, 'error');
     } finally {
       setFallbackOtpVerifying(false);
     }
@@ -311,12 +349,20 @@ export default function LoginPortal({
 
       {/* Dynamic Toast Alerts */}
       {toast && (
-        <div className="fixed top-6 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 p-4 px-6 rounded-2xl border shadow-xl backdrop-blur-md animate-fade-in transition-all bg-white border-blue-200 text-blue-900">
+        <div className={`fixed top-6 left-1/2 -translate-x-1/2 z-[150] flex items-center gap-3 p-4 px-6 rounded-2xl border shadow-xl backdrop-blur-md animate-fade-in transition-all max-w-[92vw] ${
+          toast.type === 'success'
+            ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+            : toast.type === 'warning'
+            ? 'bg-amber-50 border-amber-200 text-amber-900'
+            : toast.type === 'error'
+            ? 'bg-red-50 border-red-200 text-red-900'
+            : 'bg-white border-blue-200 text-blue-900'
+        }`}>
           {toast.type === 'success' && <ShieldCheck className="w-5 h-5 shrink-0 text-emerald-600" />}
           {toast.type === 'warning' && <AlertTriangle className="w-5 h-5 shrink-0 text-amber-600" />}
           {toast.type === 'error' && <AlertCircle className="w-5 h-5 shrink-0 text-red-600" />}
           {toast.type === 'info' && <Activity className="w-5 h-5 shrink-0 text-blue-600" />}
-          <span className="text-sm font-black font-sans">{toast.text}</span>
+          <span className="text-xs sm:text-sm font-black font-sans leading-snug">{toast.text}</span>
         </div>
       )}
 
@@ -519,7 +565,10 @@ export default function LoginPortal({
                       type="checkbox"
                       id="fallback-terms-checkbox"
                       checked={acceptedTerms}
-                      onChange={(e) => setAcceptedTerms(e.target.checked)}
+                      onChange={(e) => {
+                        setAcceptedTerms(e.target.checked);
+                        setFallbackInlineError(null);
+                      }}
                       className="mt-1 w-4.5 h-4.5 text-sky-600 border-slate-300 rounded focus:ring-sky-500 cursor-pointer"
                     />
                     <label htmlFor="fallback-terms-checkbox" className="text-[11px] text-slate-600 font-bold select-none cursor-pointer leading-relaxed text-right w-full">
@@ -535,6 +584,13 @@ export default function LoginPortal({
                     </label>
                   </div>
 
+                  {fallbackInlineError && (
+                    <div role="alert" className="flex items-start gap-2.5 p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-bold leading-relaxed">
+                      <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                      <span>{fallbackInlineError}</span>
+                    </div>
+                  )}
+
                   <div className="flex flex-col gap-2 pt-1">
                     <button
                       type="button"
@@ -543,12 +599,12 @@ export default function LoginPortal({
                       className="w-full py-4 bg-sky-600 hover:bg-sky-700 active:bg-sky-800 text-white font-black rounded-2xl text-xs sm:text-sm transition-all flex items-center justify-center gap-3 shadow-md shadow-sky-600/20 hover:shadow-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {fallbackOtpSending ? (
-                        <span>{lang === 'ar' ? 'جاري إرسال رمز التحقق...' : 'Sending verification code...'}</span>
+                        <span>{lang === 'ar' ? 'جاري إرسال رمز التحقق...' : lang === 'he' ? 'שולח קוד אימות...' : 'Sending verification code...'}</span>
                       ) : (
                         <>
                           <Mail className="w-5 h-5 shrink-0" />
                           <span>
-                            {lang === 'ar' ? 'إرسال رمز التحقق لـ Gmail ✉️' : 'Send Verification Code to Gmail ✉️'}
+                            {lang === 'ar' ? 'إرسال رمز التحقق لـ Gmail ✉️' : lang === 'he' ? 'שלח קוד אימות ל-Gmail ✉️' : 'Send Verification Code to Gmail ✉️'}
                           </span>
                         </>
                       )}
@@ -556,46 +612,60 @@ export default function LoginPortal({
                   </div>
                 </>
               ) : (
-                <>
-                  <div className="text-center space-y-2 bg-emerald-50 border border-emerald-100/50 p-3.5 rounded-2xl">
+                <form onSubmit={handleVerifyFallbackOtp} className="space-y-4">
+                  <div className="text-center space-y-2 bg-emerald-50 border border-emerald-200 p-3.5 rounded-2xl">
                     <p className="text-xs text-emerald-800 font-extrabold leading-relaxed">
                       {lang === 'ar' 
-                        ? `لقد أرسلنا رمز تحقق آمن إلى البريد التالي:` 
-                        : `We have sent a secure verification code to:`}
+                        ? 'تم إرسال رمز تحقق آمن لمرة واحدة إلى البريد التالي:' 
+                        : lang === 'he'
+                        ? 'קוד אימות חד-פעמי נשלח לכתובת הבאה:'
+                        : 'A one-time verification code was sent to:'}
                     </p>
-                    <p className="font-mono text-xs text-slate-700 font-bold break-all bg-white py-1 px-3.5 rounded-lg inline-block border border-slate-100">
+                    <p className="font-mono text-xs text-slate-800 font-bold break-all bg-white py-1 px-3.5 rounded-lg inline-block border border-slate-200">
                       {customEmail}
                     </p>
                   </div>
 
                   <div className="space-y-1.5">
-                    <label className={`block text-[10px] font-extrabold text-slate-400 uppercase tracking-wide ${lang === 'ar' ? 'text-right' : 'text-left'}`}>
-                      {lang === 'ar' ? 'رمز التحقق (6 أرقام)' : 'Verification Code (6-digits)'}
+                    <label className={`block text-[10px] font-extrabold text-slate-500 uppercase tracking-wide ${lang === 'ar' ? 'text-right' : 'text-left'}`}>
+                      {lang === 'ar' ? 'رمز التحقق (6 أرقام)' : lang === 'he' ? 'קוד אימות (6 ספרות)' : 'Verification Code (6-digits)'}
                     </label>
                     <input
                       type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      autoFocus
                       required
                       maxLength={6}
                       value={fallbackOtpCode}
-                      onChange={(e) => setFallbackOtpCode(e.target.value.replace(/\D/g, ''))}
+                      onChange={(e) => {
+                        setFallbackOtpCode(e.target.value.replace(/\D/g, ''));
+                        setFallbackInlineError(null);
+                      }}
                       placeholder="******"
-                      className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-800 font-mono text-center text-lg font-bold tracking-widest focus:outline-none focus:border-sky-500"
+                      className="w-full px-4 py-3 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 font-mono text-center text-lg font-bold tracking-widest focus:outline-none focus:border-sky-500"
                     />
                   </div>
 
+                  {fallbackInlineError && (
+                    <div role="alert" className="flex items-start gap-2.5 p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-bold leading-relaxed">
+                      <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                      <span>{fallbackInlineError}</span>
+                    </div>
+                  )}
+
                   <button
-                    type="button"
+                    type="submit"
                     disabled={fallbackOtpVerifying || fallbackOtpCode.trim().length < 6}
-                    onClick={handleVerifyFallbackOtp}
                     className="w-full py-4 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white font-black rounded-2xl text-xs sm:text-sm transition-all flex items-center justify-center gap-3 shadow-md shadow-emerald-600/20 hover:shadow-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {fallbackOtpVerifying ? (
-                      <span>{lang === 'ar' ? 'جاري التحقق...' : 'Verifying code...'}</span>
+                      <span>{lang === 'ar' ? 'جاري التحقق...' : lang === 'he' ? 'מאמת קוד...' : 'Verifying code...'}</span>
                     ) : (
                       <>
                         <ShieldCheck className="w-5 h-5 shrink-0" />
                         <span>
-                          {lang === 'ar' ? 'التحقق وتسجيل الدخول' : 'Verify & Sign In'}
+                          {lang === 'ar' ? 'تحقق' : lang === 'he' ? 'אמת והתחבר' : 'Verify'}
                         </span>
                       </>
                     )}
@@ -604,10 +674,14 @@ export default function LoginPortal({
                   <div className="text-center">
                     <button
                       type="button"
-                      onClick={() => setFallbackOtpSent(false)}
+                      onClick={() => {
+                        setFallbackOtpSent(false);
+                        setFallbackOtpCode('');
+                        setFallbackInlineError(null);
+                      }}
                       className="text-[11px] text-sky-600 hover:text-sky-700 hover:underline font-bold transition-all cursor-pointer"
                     >
-                      {lang === 'ar' ? '← تغيير البريد الإلكتروني' : '← Change email address'}
+                      {lang === 'ar' ? '← تغيير البريد الإلكتروني' : lang === 'he' ? '← שנה כתובת אימייל' : '← Change email address'}
                     </button>
                   </div>
 
@@ -619,19 +693,21 @@ export default function LoginPortal({
                       className="text-[11px] text-sky-600 hover:text-sky-700 disabled:text-slate-400 font-bold transition-all cursor-pointer disabled:cursor-not-allowed flex items-center justify-center gap-1.5 mx-auto"
                     >
                       {fallbackOtpSending ? (
-                        <span>{lang === 'ar' ? 'جاري الإرسال...' : 'Sending...'}</span>
+                        <span>{lang === 'ar' ? 'جاري الإرسال...' : lang === 'he' ? 'שולח...' : 'Sending...'}</span>
                       ) : resendCooldown > 0 ? (
                         <span>
                           {lang === 'ar' 
                             ? `إعادة إرسال الرمز بعد (${Math.floor(resendCooldown / 60)}:${String(resendCooldown % 60).padStart(2, '0')})` 
+                            : lang === 'he'
+                            ? `שלח קוד מחדש בעוד (${Math.floor(resendCooldown / 60)}:${String(resendCooldown % 60).padStart(2, '0')})`
                             : `Resend code in (${Math.floor(resendCooldown / 60)}:${String(resendCooldown % 60).padStart(2, '0')})`}
                         </span>
                       ) : (
-                        <span>{lang === 'ar' ? '✉️ إعادة إرسال الرمز' : '✉️ Resend verification code'}</span>
+                        <span>{lang === 'ar' ? '✉️ إعادة إرسال الرمز' : lang === 'he' ? '✉️ שלח קוד מחדש' : '✉️ Resend verification code'}</span>
                       )}
                     </button>
                   </div>
-                </>
+                </form>
               )}
             </div>
           </div>
@@ -757,8 +833,11 @@ export default function LoginPortal({
                       type="button"
                       disabled={!appleEmail || !appleEmail.includes('@') || appleOtpSending}
                       onClick={async () => {
+                        setAppleInlineError(null);
                         if (!acceptedTerms) {
-                          triggerToast(lang === 'ar' ? 'يرجى الموافقة على شروط الخدمة أولاً! 📜' : 'Please accept terms of service first! 📜', 'warning');
+                          const warn = lang === 'ar' ? 'يرجى الموافقة على شروط الخدمة أولاً! 📜' : 'Please accept terms of service first! 📜';
+                          setAppleInlineError(warn);
+                          triggerToast(warn, 'warning');
                           return;
                         }
                         setAppleOtpSending(true);
@@ -770,13 +849,15 @@ export default function LoginPortal({
                         try {
                           const response = await fetch('/api/send-otp', {
                             method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
+                            headers: { 'Content-Type': 'application/json', 'Accept-Language': lang },
                             body: JSON.stringify({ email: trimmedAppleEmail })
                           });
-                          const data = await response.json();
-                          if (response.ok && data.success) {
+                          const parsed = await safeParseJson(response);
+                          const data = parsed.data;
+                          if (parsed.ok && data?.success && data?.sentViaSmtp === true) {
                             setAppleOtpSent(true);
                             setAppleOtpCode('');
+                            setAppleInlineError(null);
                             triggerToast(
                               lang === 'ar' 
                                 ? `تم إرسال رمز التحقق إلى حساب Apple ID (${trimmedAppleEmail}) بنجاح! ✉️` 
@@ -784,16 +865,21 @@ export default function LoginPortal({
                               'success'
                             );
                           } else {
-                            triggerToast(data.error || (lang === 'ar' ? 'فشل إرسال رمز التحقق!' : 'Failed to send verification code!'), 'error');
+                            const fallbackMsg = parsed.isHtmlError
+                              ? (lang === 'ar'
+                                  ? 'خادم إرسال البريد غير متاح حالياً، يرجى استخدام الهاتف أو الضيف.'
+                                  : 'Email server endpoint unavailable; please use Phone or Guest login.')
+                              : (lang === 'ar' ? 'تعذر إرسال رمز التحقق حالياً!' : 'Failed to send verification code!');
+                            const errMsg = data?.error || fallbackMsg;
+                            setAppleInlineError(errMsg);
+                            triggerToast(errMsg, 'error');
                           }
-                        } catch (err) {
-                          console.error("Error sending Apple OTP:", err);
-                          triggerToast(
-                            lang === 'ar' 
-                              ? 'فشل في الاتصال بالخادم لإرسال الرمز!' 
-                              : 'Failed to connect to server to send code!', 
-                            'error'
-                          );
+                        } catch {
+                          const connErr = lang === 'ar' 
+                            ? 'فشل في الاتصال بالخادم لإرسال الرمز!' 
+                            : 'Failed to connect to server to send code!';
+                          setAppleInlineError(connErr);
+                          triggerToast(connErr, 'error');
                         } finally {
                           setAppleOtpSending(false);
                         }
@@ -811,6 +897,12 @@ export default function LoginPortal({
                         </>
                       )}
                     </button>
+                    {appleInlineError && (
+                      <div role="alert" className="flex items-start gap-2.5 p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-bold leading-relaxed">
+                        <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                        <span>{appleInlineError}</span>
+                      </div>
+                    )}
                   </div>
                 </>
               ) : (
@@ -832,30 +924,44 @@ export default function LoginPortal({
                     </label>
                     <input
                       type="text"
+                      inputMode="numeric"
+                      autoFocus
                       required
                       maxLength={6}
                       value={appleOtpCode}
-                      onChange={(e) => setAppleOtpCode(e.target.value.replace(/\D/g, ''))}
+                      onChange={(e) => {
+                        setAppleOtpCode(e.target.value.replace(/\D/g, ''));
+                        setAppleInlineError(null);
+                      }}
                       placeholder="******"
                       className="w-full px-4 py-3 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 font-mono text-center text-lg font-bold tracking-widest focus:outline-none focus:border-sky-500"
                     />
                   </div>
 
+                  {appleInlineError && (
+                    <div role="alert" className="flex items-start gap-2.5 p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-bold leading-relaxed">
+                      <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                      <span>{appleInlineError}</span>
+                    </div>
+                  )}
+
                   <button
                     type="button"
                     disabled={appleOtpVerifying || appleOtpCode.length < 6}
                     onClick={async () => {
+                      setAppleInlineError(null);
                       setAppleOtpVerifying(true);
                       const enteredCode = appleOtpCode.trim();
 
                       try {
                         const response = await fetch('/api/verify-otp', {
                           method: 'POST',
-                          headers: { 'Content-Type': 'application/json' },
+                          headers: { 'Content-Type': 'application/json', 'Accept-Language': lang },
                           body: JSON.stringify({ email: appleEmail.trim(), code: enteredCode })
                         });
-                        const data = await response.json();
-                        if (response.ok && data.success) {
+                        const parsed = await safeParseJson(response);
+                        const data = parsed.data;
+                        if (parsed.ok && data?.success) {
                           if (data.token) {
                             setUserToken(data.token);
                           }
@@ -870,11 +976,14 @@ export default function LoginPortal({
                             'success'
                           );
                         } else {
-                          triggerToast(data.error || (lang === 'ar' ? 'رمز التحقق غير صحيح!' : 'Invalid code!'), 'error');
+                          const errMsg = data?.error || (lang === 'ar' ? 'رمز التحقق غير صحيح!' : 'Invalid code!');
+                          setAppleInlineError(errMsg);
+                          triggerToast(errMsg, 'error');
                         }
-                      } catch (err) {
-                        console.error("Error verifying Apple ID OTP:", err);
-                        triggerToast(lang === 'ar' ? 'خطأ أثناء التحقق!' : 'Error verifying code!', 'error');
+                      } catch {
+                        const errMsg = lang === 'ar' ? 'خطأ أثناء التحقق!' : 'Error verifying code!';
+                        setAppleInlineError(errMsg);
+                        triggerToast(errMsg, 'error');
                       } finally {
                         setAppleOtpVerifying(false);
                       }
