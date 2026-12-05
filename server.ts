@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
@@ -180,14 +181,22 @@ function sanitizeHttpUrl(rawUrl: unknown, fallback = 'https://systro.live'): str
   return fallback;
 }
 
-function isSmtpConfigured(): { configured: boolean; host: string; port: string; user: string; pass: string; from: string } {
-  const host = (process.env.SMTP_HOST || '').trim();
-  const port = (process.env.SMTP_PORT || '587').trim();
-  const user = (process.env.SMTP_USER || '').trim();
-  const pass = (process.env.SMTP_PASS || '').trim();
-  let from = (process.env.SMTP_FROM || '').trim();
+let dynamicSmtpConfig = {
+  host: process.env.SMTP_HOST || '',
+  port: process.env.SMTP_PORT || '587',
+  user: process.env.SMTP_USER || '',
+  pass: process.env.SMTP_PASS || '',
+  from: process.env.SMTP_FROM || ''
+};
 
-  if (!from && user) {
+function isSmtpConfigured(): { configured: boolean; host: string; port: string; user: string; pass: string; from: string } {
+  const host = (dynamicSmtpConfig.host || process.env.SMTP_HOST || '').trim();
+  const port = (dynamicSmtpConfig.port || process.env.SMTP_PORT || '587').trim();
+  const user = (dynamicSmtpConfig.user || process.env.SMTP_USER || '').trim();
+  const pass = (dynamicSmtpConfig.pass || process.env.SMTP_PASS || '').trim();
+  let from = (dynamicSmtpConfig.from || process.env.SMTP_FROM || '').trim();
+
+  if (!from && user && user.includes('@')) {
     from = `Systro Rescue Network <${user}>`;
   } else if (from && !from.includes('<') && user && user.includes('@')) {
     from = `${from} <${user}>`;
@@ -506,9 +515,9 @@ async function startServer() {
       res.status(503).json({
         code: 'SMTP_NOT_CONFIGURED',
         error: msg(
-          'إعدادات خادم البريد (SMTP) غير مكتملة على الخادم. يرجى تهيئة SMTP_HOST و SMTP_USER و SMTP_PASS.',
-          'הגדרות שרת הדואר (SMTP) חסרות בשרת. יש להגדיר SMTP_HOST, SMTP_USER ו-SMTP_PASS.',
-          'SMTP email server settings are incomplete on the server. Please configure SMTP_HOST, SMTP_USER, and SMTP_PASS.'
+          'خدمة إرسال رمز التحقق عبر البريد الإلكتروني غير مهيأة حالياً على هذا الخادم. يمكن للمشرف تفعيلها من إعدادات البريد (SMTP)، أو يمكنك المتابعة كزائر معتمد.',
+          'שירות אימות האימייל אינו מוגדר כרגע בשרת זה. מנהל המערכת יכול להגדיר שרת SMTP, או שתוכל להמשיך כאורח.',
+          'Email verification delivery is not configured on this server yet. An administrator can configure SMTP settings, or you can continue as an authorized guest.'
         )
       });
       return;
@@ -1510,6 +1519,70 @@ async function startServer() {
     });
   });
 
+  // Public non-secret auth capabilities check (returns booleans only)
+  app.get('/api/auth/capabilities', (_req, res) => {
+    const smtp = isSmtpConfigured();
+    const smsSid = dynamicSmsConfig.accountSid || process.env.TWILIO_ACCOUNT_SID || '';
+    const smsToken = dynamicSmsConfig.authToken || process.env.TWILIO_AUTH_TOKEN || '';
+    const smsFrom = dynamicSmsConfig.fromPhone || process.env.TWILIO_PHONE_NUMBER || '';
+    const waId = process.env.WHATSAPP_INSTANCE_ID || '';
+    const waToken = process.env.WHATSAPP_TOKEN || '';
+    const firebaseKey = (process.env.VITE_FIREBASE_API_KEY || process.env.FIREBASE_API_KEY || '').trim();
+
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.json({
+      emailOtpEnabled: smtp.configured,
+      emailQuotaCooldown: smtpQuotaBlockedUntil > Date.now(),
+      smsOtpEnabled: Boolean((smsSid && smsToken && smsFrom) || (waId && waToken)),
+      googlePopupEnabled: Boolean(firebaseKey && !firebaseKey.includes('placeholder') && firebaseKey.length > 20)
+    });
+  });
+
+  // POST endpoint to save runtime SMTP configuration (Admin Only, kept in server memory)
+  app.post('/api/save-smtp-config', requireAdmin, (req, res) => {
+    const { host, port, user, pass, from } = req.body || {};
+    const cleanHost = typeof host === 'string' ? host.trim() : '';
+    const cleanPort = typeof port === 'string' || typeof port === 'number' ? String(port).trim() || '587' : '587';
+    const cleanUser = typeof user === 'string' ? user.trim() : '';
+    const cleanPass = typeof pass === 'string' ? pass.trim() : '';
+    const cleanFrom = typeof from === 'string' ? from.trim() : '';
+
+    if (!cleanHost || !cleanUser || (!cleanPass && !dynamicSmtpConfig.pass && !process.env.SMTP_PASS)) {
+      res.status(400).json({ error: 'SMTP Host, User, and Password/API Key are required.' });
+      return;
+    }
+    if (/[\u0600-\u06FF]/.test(cleanUser) || /[\u0600-\u06FF]/.test(cleanPass)) {
+      res.status(400).json({ error: 'SMTP username and password cannot contain placeholder text.' });
+      return;
+    }
+
+    dynamicSmtpConfig = {
+      host: cleanHost,
+      port: cleanPort,
+      user: cleanUser,
+      pass: cleanPass || dynamicSmtpConfig.pass || process.env.SMTP_PASS || '',
+      from: cleanFrom
+    };
+    smtpQuotaBlockedUntil = 0;
+
+    const smtp = isSmtpConfigured();
+    const maskedUser = smtp.user ? smtp.user.replace(/^(.{2}).*(@.*)$/, '$1***$2') : '';
+    const maskedFrom = smtp.from ? smtp.from.replace(/([a-zA-Z0-9._+-]{1,2})[a-zA-Z0-9._+-]*(@[^\s>]+)/g, '$1***$2') : '';
+
+    res.json({
+      success: true,
+      message: 'SMTP server configuration saved and activated.',
+      status: {
+        configured: smtp.configured,
+        host: smtp.host,
+        port: smtp.port,
+        user: maskedUser,
+        from: maskedFrom,
+        hasPass: Boolean(smtp.pass)
+      }
+    });
+  });
+
   // GET endpoint to check current SMTP configuration status (Admin Only, no secrets exposed)
   app.get('/api/smtp-status', requireAdmin, (req, res) => {
     const smtp = isSmtpConfigured();
@@ -1854,20 +1927,24 @@ async function startServer() {
     const now = Date.now();
 
     // 1. Gateways & Environmental Config Scan
-    const hasSmtp = !!(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
-    const hasTwilio = !!(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_PHONE_NUMBER);
-    const hasWhatsapp = !!(process.env.WHATSAPP_INSTANCE_ID && process.env.WHATSAPP_TOKEN);
+    const hasSmtp = isSmtpConfigured().configured;
+    const hasTwilio = Boolean(
+      (dynamicSmsConfig.accountSid || process.env.TWILIO_ACCOUNT_SID) &&
+      (dynamicSmsConfig.authToken || process.env.TWILIO_AUTH_TOKEN) &&
+      (dynamicSmsConfig.fromPhone || process.env.TWILIO_PHONE_NUMBER)
+    );
+    const hasWhatsapp = Boolean(process.env.WHATSAPP_INSTANCE_ID && process.env.WHATSAPP_TOKEN);
 
     if (!hasSmtp) {
       addSentinelAlert({
         type: 'config',
         severity: 'medium',
-        titleAr: 'إعدادات البريد SMTP غير مفعلة بأسلوب كامل',
-        titleEn: 'SMTP Server Not Fully Configured',
-        descriptionAr: 'حارس الأمان يعمل بوضع المحاكاة الآمن لرمز OTP لمنع انقطاع الدخول.',
-        descriptionEn: 'Sentinel guard is maintaining safe simulated OTP fallback.',
+        titleAr: 'بوابة البريد (SMTP) غير مهيأة بعد',
+        titleEn: 'SMTP Mail Gateway Not Configured',
+        descriptionAr: 'يرجى إدخال إعدادات خادم البريد (مثل Brevo أو Resend أو Gmail App Password) لتفعيل رموز التحقق عبر البريد.',
+        descriptionEn: 'Configure SMTP settings in the Admin Panel or server environment to enable email OTP delivery.',
         component: 'Email Gateway',
-        autoHealed: true
+        autoHealed: false
       });
     }
 
@@ -1875,12 +1952,12 @@ async function startServer() {
       addSentinelAlert({
         type: 'config',
         severity: 'low',
-        titleAr: 'بوابة SMS/WhatsApp تعمل بوضع الحماية المحلي',
-        titleEn: 'SMS/WhatsApp Gateways in Local Safeguard Mode',
-        descriptionAr: 'تم تفعيل المسار الاحتياطي التلقائي لإصدار الرسائل والرموز دون توقف.',
-        descriptionEn: 'Automated fallback route active for token generation.',
+        titleAr: 'بوابة SMS/WhatsApp غير مهيأة حالياً',
+        titleEn: 'SMS/WhatsApp Gateways Not Configured',
+        descriptionAr: 'يمكن للمشرف تفعيل بوابة Twilio SMS أو WhatsApp من لوحة الإدارة عند الحاجة.',
+        descriptionEn: 'Twilio SMS or WhatsApp gateway can be configured by an administrator when needed.',
         component: 'SMS/WhatsApp Gateway',
-        autoHealed: true
+        autoHealed: false
       });
     }
 
