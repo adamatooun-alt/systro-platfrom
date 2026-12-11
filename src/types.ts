@@ -126,6 +126,33 @@ export interface InAppNotification {
   targetId: string;
 }
 
+export interface StoreCategory {
+  id: string;
+  name: string;
+  arName?: string;
+  heName?: string;
+  image: string;
+  description?: string;
+  arDescription?: string;
+  sortOrder?: number;
+  createdAt?: number;
+}
+
+export interface StoreShop {
+  id: string;
+  categoryId: string;
+  name: string;
+  arName?: string;
+  heName?: string;
+  image: string;
+  description?: string;
+  arDescription?: string;
+  phone?: string;
+  location?: string;
+  isOpen?: boolean;
+  createdAt?: number;
+}
+
 export interface Product {
   id: string;
   title: string;
@@ -136,6 +163,8 @@ export interface Product {
   arDescription?: string;
   category?: string;
   arCategory?: string;
+  categoryId?: string;
+  shopId?: string;
   inStock?: boolean;
   createdAt?: number;
 }

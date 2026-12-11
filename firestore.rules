@@ -136,9 +136,20 @@ service cloud.firestore {
       ]);
     }
 
+    function validStoreCategoryDoc() {
+      return isValidId(request.resource.data.get('id', '')) &&
+        isNonEmptyStr(request.resource.data.get('name', ''), 120);
+    }
+
+    function validStoreShopDoc() {
+      return isValidId(request.resource.data.get('id', '')) &&
+        isValidId(request.resource.data.get('categoryId', '')) &&
+        isNonEmptyStr(request.resource.data.get('name', ''), 120);
+    }
+
     function validProductDoc() {
       return isValidId(request.resource.data.get('id', '')) &&
-        isNonEmptyStr(request.resource.data.get('titleEn', ''), 160) &&
+        isNonEmptyStr(request.resource.data.get('title', ''), 160) &&
         request.resource.data.get('price', 0) is number &&
         request.resource.data.get('price', 0) >= 0;
     }
@@ -300,7 +311,19 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
-    // 15. Store products catalog
+    // 15. Store categories, shops & products catalog
+    match /store_categories/{categoryId} {
+      allow read: if isVerified();
+      allow create, update: if isAdmin() && validStoreCategoryDoc();
+      allow delete: if isAdmin();
+    }
+
+    match /store_shops/{shopId} {
+      allow read: if isVerified();
+      allow create, update: if isAdmin() && validStoreShopDoc();
+      allow delete: if isAdmin();
+    }
+
     match /products/{productId} {
       allow read: if isVerified();
       allow create, update: if isAdmin() && validProductDoc();

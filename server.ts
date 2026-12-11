@@ -379,8 +379,8 @@ async function startServer() {
     next();
   });
 
-  // Body parser middleware for JSON payloads
-  app.use(express.json({ limit: '1mb' }));
+  // Body parser middleware for JSON payloads (5mb allows compressed image uploads)
+  app.use(express.json({ limit: '5mb' }));
 
   // Serve API or health check routes first
   app.get('/api/health', (req, res) => {
@@ -2089,6 +2089,746 @@ async function startServer() {
       alert.resolved = true;
     }
     res.json({ success: true, message: 'Alert resolved' });
+  });
+
+  // --- ONLINE STORE PERSISTENT DATABASE (CATEGORIES -> SHOPS -> PRODUCTS + ORDERS + MEDIA) ---
+  const STORE_CATALOG_FILE = path.join(process.cwd(), 'data', 'store_catalog.json');
+  const STORE_ORDERS_FILE = path.join(process.cwd(), 'data', 'store_orders.json');
+  const STORE_MEDIA_DIR = path.join(process.cwd(), 'data', 'store_media');
+
+  const DEFAULT_STORE_FALLBACK_IMAGE = 'https://images.unsplash.com/photo-1556742049-0cfed4f6a45d?w=800&q=80';
+
+  const sanitizeStoreImageUrl = (raw: unknown, fallback = DEFAULT_STORE_FALLBACK_IMAGE): string => {
+    const val = typeof raw === 'string' ? raw.trim() : '';
+    if (!val) return fallback;
+    if (/^\/api\/store\/media\/[a-zA-Z0-9_-]+\.(jpg|jpeg|png|webp|gif)$/i.test(val)) {
+      return val;
+    }
+    try {
+      const parsed = new URL(val);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.toString();
+      }
+    } catch {
+      // ignore invalid URL
+    }
+    return fallback;
+  };
+
+  const isValidStoreId = (id: unknown): id is string =>
+    typeof id === 'string' && /^[a-zA-Z0-9_-]{2,80}$/.test(id.trim());
+
+  interface StoreCatalogState {
+    categories: any[];
+    shops: any[];
+    products: any[];
+  }
+
+  const createInitialStoreCatalog = (): StoreCatalogState => {
+    const now = Date.now();
+    return {
+      categories: [
+        {
+          id: 'cat-groceries',
+          name: 'Groceries & Provisions',
+          arName: 'المواد التموينية',
+          heName: 'מצרכים ומזון',
+          image: 'https://images.unsplash.com/photo-1542838132-92c53300491e?w=800&q=80',
+          description: 'Fresh groceries, pantry staples, oils, grains, and daily essentials.',
+          arDescription: 'المواد الغذائية الأساسية، البقوليات، الزيوت، والمشروبات من أفضل المتاجر.',
+          sortOrder: 1,
+          createdAt: now - 400000
+        },
+        {
+          id: 'cat-sanitary',
+          name: 'Sanitary & Plumbing',
+          arName: 'الأدوات الصحية',
+          heName: 'כלים סניטריים ואינסטלציה',
+          image: 'https://images.unsplash.com/photo-1584622650111-993a426fbf0a?w=800&q=80',
+          description: 'Bathroom fixtures, mixers, pipes, and modern sanitaryware.',
+          arDescription: 'تجهيزات الحمامات، الخلاطات، المغاسل، ومستلزمات السباكة الحديثة.',
+          sortOrder: 2,
+          createdAt: now - 300000
+        },
+        {
+          id: 'cat-furniture',
+          name: 'Furniture & Decor',
+          arName: 'المفروشات',
+          heName: 'רהיטים ועיצוב הבית',
+          image: 'https://images.unsplash.com/photo-1555041469-a586c61ea9bc?w=800&q=80',
+          description: 'Living room sets, bedrooms, dining tables, and home comfort.',
+          arDescription: 'أطقم الكنب العصرية، غرف النوم، طاولات السفرة، والمراتب الطبية.',
+          sortOrder: 3,
+          createdAt: now - 200000
+        },
+        {
+          id: 'cat-auto-parts',
+          name: 'Auto Parts & Rescue Gear',
+          arName: 'قطع الغيار ومعدات الطوارئ',
+          heName: 'חלקי חילוף וציוד חירום',
+          image: 'https://images.unsplash.com/photo-1617814076367-b759c7d7e738?w=800&q=80',
+          description: 'Car batteries, emergency jump starters, compressors, and rescue drones.',
+          arDescription: 'بطاريات السيارات، شواحن الطوارئ، منافيخ الإطارات، ومعدات الإنقاذ المعتمدة.',
+          sortOrder: 4,
+          createdAt: now - 100000
+        }
+      ],
+      shops: [
+        {
+          id: 'shop-baraka-market',
+          categoryId: 'cat-groceries',
+          name: 'Al-Baraka Supermarket',
+          arName: 'سوبرماركت البركة التمويني',
+          image: 'https://images.unsplash.com/photo-1578916171728-46686eac8d58?w=800&q=80',
+          description: 'Complete family grocery baskets, rice, oils, and pantry essentials.',
+          arDescription: 'تشكيلة شاملة من المواد التموينية الأساسية والمنتجات الغذائية الطازجة.',
+          phone: '+972599111222',
+          location: 'وسط المدينة - الشارع الرئيسي',
+          isOpen: true,
+          createdAt: now - 380000
+        },
+        {
+          id: 'shop-khairat-roastery',
+          categoryId: 'cat-groceries',
+          name: 'Al-Khairat Olive Oil & Coffee',
+          arName: 'متجر الخيرات للزيوت والبن',
+          image: 'https://images.unsplash.com/photo-1474979266404-7eaacbcd87c5?w=800&q=80',
+          description: 'Extra virgin olive oil, roasted Arabic coffee, and organic honey.',
+          arDescription: 'زيت زيتون بكر ممتاز، قهوة عربية محمصة طازجة، وعسل طبيعي مضمون.',
+          phone: '+972599222333',
+          location: 'المنطقة الشرقية',
+          isOpen: true,
+          createdAt: now - 360000
+        },
+        {
+          id: 'shop-elite-sanitary',
+          categoryId: 'cat-sanitary',
+          name: 'Elite Sanitary Showroom',
+          arName: 'معرض النخبة للأدوات الصحية',
+          image: 'https://images.unsplash.com/photo-1620626011761-996317b8d101?w=800&q=80',
+          description: 'Italian chrome mixers, rainfall shower sets, and porcelain basins.',
+          arDescription: 'أرقى خلاطات المياه الإيطالية، أطقم الدوش، والمغاسل الخزفية الحديثة.',
+          phone: '+972599333444',
+          location: 'المنطقة الصناعية',
+          isOpen: true,
+          createdAt: now - 280000
+        },
+        {
+          id: 'shop-royal-furniture',
+          categoryId: 'cat-furniture',
+          name: 'Royal Palace Furniture',
+          arName: 'مفروشات القصر الملكي',
+          image: 'https://images.unsplash.com/photo-1586023492125-27b2c045efd7?w=800&q=80',
+          description: 'Modern sofas, dining tables, and orthopedic hotel mattresses.',
+          arDescription: 'أطقم كنب مودرن، غرف سفرة خشب زان، ومراتب طبية فائقة الجودة.',
+          phone: '+972599444555',
+          location: 'شارع المعارض',
+          isOpen: true,
+          createdAt: now - 180000
+        },
+        {
+          id: 'shop-systro-auto',
+          categoryId: 'cat-auto-parts',
+          name: 'Systro Pro Auto & Rescue',
+          arName: 'مركز سيسترو لقطع الغيار والطوارئ',
+          image: 'https://images.unsplash.com/photo-1486262715619-67b85e0b08d3?w=800&q=80',
+          description: 'Guaranteed batteries, portable jump starters, and rescue equipment.',
+          arDescription: 'بطاريات سيارات، شواحن طوارئ ذكية، ومعدات صيانة الطرق السريعة.',
+          phone: '+972599555666',
+          location: 'خدمة التوصيل والتركيب الميداني',
+          isOpen: true,
+          createdAt: now - 80000
+        }
+      ],
+      products: [
+        {
+          id: 'prod-basmati-rice-5kg',
+          categoryId: 'cat-groceries',
+          shopId: 'shop-baraka-market',
+          category: 'Groceries & Provisions',
+          arCategory: 'المواد التموينية',
+          title: 'Premium Basmati Rice 5kg',
+          arTitle: 'أرز بسمتي حبة طويلة فاخر 5 كغم',
+          price: 45,
+          image: 'https://images.unsplash.com/photo-1586201375761-83865001e31c?w=800&q=80',
+          description: 'Long-grain aromatic basmati rice, 5kg family pack.',
+          arDescription: 'أرز بسمتي هندي فاخر طويل الحبة، عبوة عائلية اقتصادية 5 كغم.',
+          inStock: true,
+          createdAt: now - 375000
+        },
+        {
+          id: 'prod-family-pantry-box',
+          categoryId: 'cat-groceries',
+          shopId: 'shop-baraka-market',
+          category: 'Groceries & Provisions',
+          arCategory: 'المواد التموينية',
+          title: 'Monthly Family Pantry Box',
+          arTitle: 'سلة التموين العائلية المتكاملة',
+          price: 165,
+          image: 'https://images.unsplash.com/photo-1542838132-92c53300491e?w=800&q=80',
+          description: 'Essential monthly staples: sugar, flour, pasta, legumes, and cooking oil.',
+          arDescription: 'تضم أساسيات المطبخ الشهرية: سكر، طحين، معكرونة، بقوليات، وزيت نباتي.',
+          inStock: true,
+          createdAt: now - 370000
+        },
+        {
+          id: 'prod-olive-oil-1l',
+          categoryId: 'cat-groceries',
+          shopId: 'shop-khairat-roastery',
+          category: 'Groceries & Provisions',
+          arCategory: 'المواد التموينية',
+          title: 'Extra Virgin Olive Oil 1L',
+          arTitle: 'زيت زيتون بكر ممتاز عصرة أولى 1 لتر',
+          price: 55,
+          image: 'https://images.unsplash.com/photo-1474979266404-7eaacbcd87c5?w=800&q=80',
+          description: 'Cold-pressed pure extra virgin olive oil from local groves.',
+          arDescription: 'زيت زيتون أصلي معصور على البارد من أجود بساتين الموسم.',
+          inStock: true,
+          createdAt: now - 355000
+        },
+        {
+          id: 'prod-chrome-basin-mixer',
+          categoryId: 'cat-sanitary',
+          shopId: 'shop-elite-sanitary',
+          category: 'Sanitary & Plumbing',
+          arCategory: 'الأدوات الصحية',
+          title: 'Italian Chrome Basin Mixer',
+          arTitle: 'خلاط مغسلة كروم إيطالي مضاد للصدأ',
+          price: 220,
+          image: 'https://images.unsplash.com/photo-1584622650111-993a426fbf0a?w=800&q=80',
+          description: 'Solid brass core bathroom mixer with 5-year warranty.',
+          arDescription: 'خلاط مياه مصنوع من النحاس الخالص مطلي كروم مع ضمان 5 سنوات ضد التسريب.',
+          inStock: true,
+          createdAt: now - 275000
+        },
+        {
+          id: 'prod-rainfall-shower',
+          categoryId: 'cat-sanitary',
+          shopId: 'shop-elite-sanitary',
+          category: 'Sanitary & Plumbing',
+          arCategory: 'الأدوات الصحية',
+          title: 'Stainless Steel Rainfall Shower Set',
+          arTitle: 'طقم دوش مطري ستانلس ستيل حديث',
+          price: 340,
+          image: 'https://images.unsplash.com/photo-1620626011761-996317b8d101?w=800&q=80',
+          description: 'Complete overhead rain shower system with handheld sprayer.',
+          arDescription: 'مسطرة دوش مطرية كاملة من الستانلس ستيل المقاوم للأملاح مع رشاش يدوي.',
+          inStock: true,
+          createdAt: now - 270000
+        },
+        {
+          id: 'prod-modern-corner-sofa',
+          categoryId: 'cat-furniture',
+          shopId: 'shop-royal-furniture',
+          category: 'Furniture & Decor',
+          arCategory: 'المفروشات',
+          title: 'Modern L-Shape Corner Sofa',
+          arTitle: 'طقم كنب زاوية مودرن قماش تركي فاخر',
+          price: 2850,
+          image: 'https://images.unsplash.com/photo-1555041469-a586c61ea9bc?w=800&q=80',
+          description: 'Comfortable L-shape sofa with stain-resistant upholstery and solid wood frame.',
+          arDescription: 'كنب زاوية أنيق مريح بإسفنج عالي الكثافة وقماش مقاوم للبقع وسهل التنظيف.',
+          inStock: true,
+          createdAt: now - 175000
+        },
+        {
+          id: 'prod-ortho-mattress',
+          categoryId: 'cat-furniture',
+          shopId: 'shop-royal-furniture',
+          category: 'Furniture & Decor',
+          arCategory: 'المفروشات',
+          title: 'Orthopedic Memory Foam Mattress',
+          arTitle: 'مرتبة سرير طبية فندقية ميموري فوم',
+          price: 1150,
+          image: 'https://images.unsplash.com/photo-1505693416388-ac5ce068fe85?w=800&q=80',
+          description: 'Dual-layer orthopedic mattress with pocket springs for deep spinal support.',
+          arDescription: 'فرشة طبية مزدوجة بنظام النوابض المنفصلة وطبقة ميموري فوم لراحة الظهر.',
+          inStock: true,
+          createdAt: now - 170000
+        },
+        {
+          id: 'prod-jump-starter',
+          categoryId: 'cat-auto-parts',
+          shopId: 'shop-systro-auto',
+          category: 'Auto Parts & Rescue Gear',
+          arCategory: 'قطع الغيار ومعدات الطوارئ',
+          title: 'Emergency Jump Starter 12000mAh',
+          arTitle: 'شاحن ومُشغل بطاريات السيارات الذكي 12000mAh',
+          price: 280,
+          image: 'https://images.unsplash.com/photo-1617814076367-b759c7d7e738?w=800&q=80',
+          description: 'Portable emergency battery booster with smart clamps, LED torch, and USB power bank.',
+          arDescription: 'جهاز تشغيل بطاريات السيارة عند الانقطاع المفاجئ مع كابلات حماية ذكية وكشاف LED.',
+          inStock: true,
+          createdAt: now - 75000
+        },
+        {
+          id: 'prod-car-battery-60ah',
+          categoryId: 'cat-auto-parts',
+          shopId: 'shop-systro-auto',
+          category: 'Auto Parts & Rescue Gear',
+          arCategory: 'قطع الغيار ومعدات الطوارئ',
+          title: 'Heavy Duty 60Ah Car Battery',
+          arTitle: 'بطارية سيارة هيفي دوتي 60 أمبير جافة مع ضمان',
+          price: 420,
+          image: 'https://images.unsplash.com/photo-1599256872237-5dcc0fbe9668?w=800&q=80',
+          description: 'High performance maintenance-free car battery with 18 months warranty.',
+          arDescription: 'بطارية جافة عالية الأداء مع ضمان 18 شهراً وخدمة توصيل وتركيب فوري.',
+          inStock: true,
+          createdAt: now - 70000
+        }
+      ]
+    };
+  };
+
+  let storeCatalog: StoreCatalogState = { categories: [], shops: [], products: [] };
+  let storeOrdersList: any[] = [];
+
+  const saveStoreCatalogToFile = () => {
+    try {
+      const dir = path.dirname(STORE_CATALOG_FILE);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(STORE_CATALOG_FILE, JSON.stringify(storeCatalog, null, 2), 'utf-8');
+    } catch (err) {
+      console.warn('Notice saving store catalog file:', err);
+    }
+  };
+
+  const loadStoreCatalogFromFile = () => {
+    try {
+      if (fs.existsSync(STORE_CATALOG_FILE)) {
+        const parsed = JSON.parse(fs.readFileSync(STORE_CATALOG_FILE, 'utf-8'));
+        storeCatalog = {
+          categories: Array.isArray(parsed?.categories) ? parsed.categories : [],
+          shops: Array.isArray(parsed?.shops) ? parsed.shops : [],
+          products: Array.isArray(parsed?.products) ? parsed.products : []
+        };
+      } else {
+        storeCatalog = createInitialStoreCatalog();
+        saveStoreCatalogToFile();
+      }
+    } catch (err) {
+      console.warn('Notice loading store catalog file:', err);
+      storeCatalog = createInitialStoreCatalog();
+    }
+  };
+
+  const saveStoreOrdersToFile = () => {
+    try {
+      const dir = path.dirname(STORE_ORDERS_FILE);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(STORE_ORDERS_FILE, JSON.stringify(storeOrdersList, null, 2), 'utf-8');
+    } catch (err) {
+      console.warn('Notice saving store orders file:', err);
+    }
+  };
+
+  const loadStoreOrdersFromFile = () => {
+    try {
+      if (fs.existsSync(STORE_ORDERS_FILE)) {
+        const parsed = JSON.parse(fs.readFileSync(STORE_ORDERS_FILE, 'utf-8'));
+        if (Array.isArray(parsed)) storeOrdersList = parsed;
+      }
+    } catch (err) {
+      console.warn('Notice loading store orders file:', err);
+    }
+  };
+
+  loadStoreCatalogFromFile();
+  loadStoreOrdersFromFile();
+
+  // Serve uploaded store images safely
+  app.get('/api/store/media/:filename', (req, res) => {
+    const filename = String(req.params.filename || '').trim();
+    if (!/^[a-zA-Z0-9_-]+\.(jpg|jpeg|png|webp|gif)$/i.test(filename)) {
+      res.status(400).json({ error: 'Invalid image filename' });
+      return;
+    }
+    const targetPath = path.join(STORE_MEDIA_DIR, filename);
+    if (!fs.existsSync(targetPath)) {
+      res.status(404).json({ error: 'Image not found' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.sendFile(targetPath);
+  });
+
+  // Upload store image from device (Admin only)
+  app.post('/api/store/upload-image', requireAdmin, (req, res) => {
+    const dataUrl = typeof req.body?.dataUrl === 'string' ? req.body.dataUrl.trim() : '';
+    const match = /^data:image\/(jpeg|jpg|png|webp|gif);base64,([A-Za-z0-9+/=]+)$/i.exec(dataUrl);
+    if (!match) {
+      res.status(400).json({ error: 'Invalid image format. Only JPEG, PNG, WEBP, or GIF images are allowed.' });
+      return;
+    }
+    const ext = match[1].toLowerCase() === 'jpeg' ? 'jpg' : match[1].toLowerCase();
+    const buffer = Buffer.from(match[2], 'base64');
+    if (buffer.length === 0 || buffer.length > 3 * 1024 * 1024) {
+      res.status(400).json({ error: 'Image file size must be between 1B and 3MB.' });
+      return;
+    }
+
+    if (!fs.existsSync(STORE_MEDIA_DIR)) {
+      fs.mkdirSync(STORE_MEDIA_DIR, { recursive: true });
+    }
+    const filename = `store_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.${ext}`;
+    fs.writeFileSync(path.join(STORE_MEDIA_DIR, filename), buffer);
+
+    res.json({ success: true, url: `/api/store/media/${filename}` });
+  });
+
+  // Public Store Catalog Read (Categories -> Shops -> Products)
+  app.get('/api/store/catalog', (_req, res) => {
+    const categories = [...storeCatalog.categories].sort(
+      (a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999) || (b.createdAt || 0) - (a.createdAt || 0)
+    );
+    const shops = [...storeCatalog.shops].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    const products = [...storeCatalog.products].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    res.json({ success: true, categories, shops, products });
+  });
+
+  // --- Admin CRUD: Store Categories ---
+  app.post('/api/store/categories', requireAdmin, (req, res) => {
+    const body = req.body || {};
+    const arName = typeof body.arName === 'string' ? body.arName.trim() : '';
+    const enName = typeof body.name === 'string' ? body.name.trim() : '';
+    const finalAr = arName || enName;
+    const finalEn = enName || arName;
+    if (!finalAr || finalAr.length > 120) {
+      res.status(400).json({ error: 'Category name is required (max 120 chars).' });
+      return;
+    }
+    const id = isValidStoreId(body.id) ? body.id.trim() : `cat-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+    if (storeCatalog.categories.some(c => c.id === id)) {
+      res.status(409).json({ error: 'Category ID already exists.' });
+      return;
+    }
+    const category = {
+      id,
+      name: finalEn,
+      arName: finalAr,
+      heName: typeof body.heName === 'string' ? body.heName.trim().slice(0, 120) : finalEn,
+      image: sanitizeStoreImageUrl(body.image, 'https://images.unsplash.com/photo-1542838132-92c53300491e?w=800&q=80'),
+      description: typeof body.description === 'string' ? body.description.trim().slice(0, 500) : '',
+      arDescription: typeof body.arDescription === 'string' ? body.arDescription.trim().slice(0, 500) : (typeof body.description === 'string' ? body.description.trim().slice(0, 500) : ''),
+      sortOrder: Number.isFinite(Number(body.sortOrder)) ? Number(body.sortOrder) : storeCatalog.categories.length + 1,
+      createdAt: Date.now()
+    };
+    storeCatalog.categories.push(category);
+    saveStoreCatalogToFile();
+    res.status(201).json({ success: true, category });
+  });
+
+  app.put('/api/store/categories/:id', requireAdmin, (req, res) => {
+    const id = String(req.params.id || '').trim();
+    const idx = storeCatalog.categories.findIndex(c => c.id === id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Category not found.' });
+      return;
+    }
+    const body = req.body || {};
+    const existing = storeCatalog.categories[idx];
+    const arName = typeof body.arName === 'string' ? body.arName.trim() : existing.arName;
+    const enName = typeof body.name === 'string' ? body.name.trim() : existing.name;
+    if (!arName && !enName) {
+      res.status(400).json({ error: 'Category name cannot be empty.' });
+      return;
+    }
+    const updated = {
+      ...existing,
+      name: enName || arName,
+      arName: arName || enName,
+      image: body.image !== undefined ? sanitizeStoreImageUrl(body.image, existing.image) : existing.image,
+      description: typeof body.description === 'string' ? body.description.trim().slice(0, 500) : existing.description,
+      arDescription: typeof body.arDescription === 'string' ? body.arDescription.trim().slice(0, 500) : existing.arDescription,
+      sortOrder: body.sortOrder !== undefined && Number.isFinite(Number(body.sortOrder)) ? Number(body.sortOrder) : existing.sortOrder
+    };
+    storeCatalog.categories[idx] = updated;
+    // Keep category labels in sync on products
+    storeCatalog.products = storeCatalog.products.map(p =>
+      p.categoryId === id ? { ...p, category: updated.name, arCategory: updated.arName } : p
+    );
+    saveStoreCatalogToFile();
+    res.json({ success: true, category: updated });
+  });
+
+  app.delete('/api/store/categories/:id', requireAdmin, (req, res) => {
+    const id = String(req.params.id || '').trim();
+    const exists = storeCatalog.categories.some(c => c.id === id);
+    if (!exists) {
+      res.status(404).json({ error: 'Category not found.' });
+      return;
+    }
+    const removedShopIds = new Set(storeCatalog.shops.filter(s => s.categoryId === id).map(s => s.id));
+    storeCatalog.categories = storeCatalog.categories.filter(c => c.id !== id);
+    storeCatalog.shops = storeCatalog.shops.filter(s => s.categoryId !== id);
+    storeCatalog.products = storeCatalog.products.filter(p => p.categoryId !== id && !removedShopIds.has(p.shopId));
+    saveStoreCatalogToFile();
+    res.json({ success: true, deletedCategoryId: id, deletedShopIds: Array.from(removedShopIds) });
+  });
+
+  // --- Admin CRUD: Store Shops ---
+  app.post('/api/store/shops', requireAdmin, (req, res) => {
+    const body = req.body || {};
+    const categoryId = typeof body.categoryId === 'string' ? body.categoryId.trim() : '';
+    const parentCat = storeCatalog.categories.find(c => c.id === categoryId);
+    if (!parentCat) {
+      res.status(400).json({ error: 'Valid parent categoryId is required.' });
+      return;
+    }
+    const arName = typeof body.arName === 'string' ? body.arName.trim() : '';
+    const enName = typeof body.name === 'string' ? body.name.trim() : '';
+    const finalAr = arName || enName;
+    const finalEn = enName || arName;
+    if (!finalAr || finalAr.length > 120) {
+      res.status(400).json({ error: 'Shop name is required (max 120 chars).' });
+      return;
+    }
+    const id = isValidStoreId(body.id) ? body.id.trim() : `shop-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+    if (storeCatalog.shops.some(s => s.id === id)) {
+      res.status(409).json({ error: 'Shop ID already exists.' });
+      return;
+    }
+    const shop = {
+      id,
+      categoryId,
+      name: finalEn,
+      arName: finalAr,
+      image: sanitizeStoreImageUrl(body.image, 'https://images.unsplash.com/photo-1578916171728-46686eac8d58?w=800&q=80'),
+      description: typeof body.description === 'string' ? body.description.trim().slice(0, 500) : '',
+      arDescription: typeof body.arDescription === 'string' ? body.arDescription.trim().slice(0, 500) : (typeof body.description === 'string' ? body.description.trim().slice(0, 500) : ''),
+      phone: typeof body.phone === 'string' ? body.phone.trim().slice(0, 40) : '',
+      location: typeof body.location === 'string' ? body.location.trim().slice(0, 160) : '',
+      isOpen: body.isOpen !== false,
+      createdAt: Date.now()
+    };
+    storeCatalog.shops.push(shop);
+    saveStoreCatalogToFile();
+    res.status(201).json({ success: true, shop });
+  });
+
+  app.put('/api/store/shops/:id', requireAdmin, (req, res) => {
+    const id = String(req.params.id || '').trim();
+    const idx = storeCatalog.shops.findIndex(s => s.id === id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Shop not found.' });
+      return;
+    }
+    const body = req.body || {};
+    const existing = storeCatalog.shops[idx];
+    const nextCategoryId = typeof body.categoryId === 'string' && body.categoryId.trim() ? body.categoryId.trim() : existing.categoryId;
+    const parentCat = storeCatalog.categories.find(c => c.id === nextCategoryId);
+    if (!parentCat) {
+      res.status(400).json({ error: 'Valid parent categoryId is required.' });
+      return;
+    }
+    const arName = typeof body.arName === 'string' ? body.arName.trim() : existing.arName;
+    const enName = typeof body.name === 'string' ? body.name.trim() : existing.name;
+    if (!arName && !enName) {
+      res.status(400).json({ error: 'Shop name cannot be empty.' });
+      return;
+    }
+    const updated = {
+      ...existing,
+      categoryId: nextCategoryId,
+      name: enName || arName,
+      arName: arName || enName,
+      image: body.image !== undefined ? sanitizeStoreImageUrl(body.image, existing.image) : existing.image,
+      description: typeof body.description === 'string' ? body.description.trim().slice(0, 500) : existing.description,
+      arDescription: typeof body.arDescription === 'string' ? body.arDescription.trim().slice(0, 500) : existing.arDescription,
+      phone: body.phone !== undefined ? String(body.phone || '').trim().slice(0, 40) : existing.phone,
+      location: body.location !== undefined ? String(body.location || '').trim().slice(0, 160) : existing.location,
+      isOpen: body.isOpen !== undefined ? Boolean(body.isOpen) : existing.isOpen
+    };
+    storeCatalog.shops[idx] = updated;
+    // Update child products' categoryId & labels if shop moved category
+    storeCatalog.products = storeCatalog.products.map(p =>
+      p.shopId === id
+        ? { ...p, categoryId: nextCategoryId, category: parentCat.name, arCategory: parentCat.arName }
+        : p
+    );
+    saveStoreCatalogToFile();
+    res.json({ success: true, shop: updated });
+  });
+
+  app.delete('/api/store/shops/:id', requireAdmin, (req, res) => {
+    const id = String(req.params.id || '').trim();
+    if (!storeCatalog.shops.some(s => s.id === id)) {
+      res.status(404).json({ error: 'Shop not found.' });
+      return;
+    }
+    storeCatalog.shops = storeCatalog.shops.filter(s => s.id !== id);
+    storeCatalog.products = storeCatalog.products.filter(p => p.shopId !== id);
+    saveStoreCatalogToFile();
+    res.json({ success: true, deletedShopId: id });
+  });
+
+  // --- Admin CRUD: Store Products ---
+  app.post('/api/store/products', requireAdmin, (req, res) => {
+    const body = req.body || {};
+    const shopId = typeof body.shopId === 'string' ? body.shopId.trim() : '';
+    const parentShop = storeCatalog.shops.find(s => s.id === shopId);
+    if (!parentShop) {
+      res.status(400).json({ error: 'Valid shopId is required for product.' });
+      return;
+    }
+    const parentCat = storeCatalog.categories.find(c => c.id === parentShop.categoryId);
+    const arTitle = typeof body.arTitle === 'string' ? body.arTitle.trim() : '';
+    const enTitle = typeof body.title === 'string' ? body.title.trim() : '';
+    const finalAr = arTitle || enTitle;
+    const finalEn = enTitle || arTitle;
+    const price = Number(body.price);
+    if (!finalAr || finalAr.length > 160 || !Number.isFinite(price) || price < 0) {
+      res.status(400).json({ error: 'Valid product title and non-negative price are required.' });
+      return;
+    }
+    const id = isValidStoreId(body.id) ? body.id.trim() : `prod-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+    const product = {
+      id,
+      categoryId: parentShop.categoryId,
+      shopId,
+      category: parentCat?.name || body.category || 'General',
+      arCategory: parentCat?.arName || body.arCategory || 'عام',
+      title: finalEn,
+      arTitle: finalAr,
+      price,
+      image: sanitizeStoreImageUrl(body.image, 'https://images.unsplash.com/photo-1617814076367-b759c7d7e738?w=800&q=80'),
+      description: typeof body.description === 'string' ? body.description.trim().slice(0, 1000) : '',
+      arDescription: typeof body.arDescription === 'string' ? body.arDescription.trim().slice(0, 1000) : (typeof body.description === 'string' ? body.description.trim().slice(0, 1000) : ''),
+      inStock: body.inStock !== false,
+      createdAt: Date.now()
+    };
+    storeCatalog.products.push(product);
+    saveStoreCatalogToFile();
+    res.status(201).json({ success: true, product });
+  });
+
+  app.put('/api/store/products/:id', requireAdmin, (req, res) => {
+    const id = String(req.params.id || '').trim();
+    const idx = storeCatalog.products.findIndex(p => p.id === id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    const body = req.body || {};
+    const existing = storeCatalog.products[idx];
+    const nextShopId = typeof body.shopId === 'string' && body.shopId.trim() ? body.shopId.trim() : existing.shopId;
+    const parentShop = storeCatalog.shops.find(s => s.id === nextShopId);
+    if (!parentShop) {
+      res.status(400).json({ error: 'Valid shopId is required.' });
+      return;
+    }
+    const parentCat = storeCatalog.categories.find(c => c.id === parentShop.categoryId);
+    const arTitle = typeof body.arTitle === 'string' ? body.arTitle.trim() : existing.arTitle;
+    const enTitle = typeof body.title === 'string' ? body.title.trim() : existing.title;
+    const price = body.price !== undefined ? Number(body.price) : Number(existing.price);
+    if ((!arTitle && !enTitle) || !Number.isFinite(price) || price < 0) {
+      res.status(400).json({ error: 'Valid title and price are required.' });
+      return;
+    }
+    const updated = {
+      ...existing,
+      shopId: nextShopId,
+      categoryId: parentShop.categoryId,
+      category: parentCat?.name || existing.category,
+      arCategory: parentCat?.arName || existing.arCategory,
+      title: enTitle || arTitle,
+      arTitle: arTitle || enTitle,
+      price,
+      image: body.image !== undefined ? sanitizeStoreImageUrl(body.image, existing.image) : existing.image,
+      description: typeof body.description === 'string' ? body.description.trim().slice(0, 1000) : existing.description,
+      arDescription: typeof body.arDescription === 'string' ? body.arDescription.trim().slice(0, 1000) : existing.arDescription,
+      inStock: body.inStock !== undefined ? Boolean(body.inStock) : existing.inStock
+    };
+    storeCatalog.products[idx] = updated;
+    saveStoreCatalogToFile();
+    res.json({ success: true, product: updated });
+  });
+
+  app.delete('/api/store/products/:id', requireAdmin, (req, res) => {
+    const id = String(req.params.id || '').trim();
+    if (!storeCatalog.products.some(p => p.id === id)) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    storeCatalog.products = storeCatalog.products.filter(p => p.id !== id);
+    saveStoreCatalogToFile();
+    res.json({ success: true, deletedProductId: id });
+  });
+
+  // --- Store Orders Persistence ---
+  app.get('/api/store/orders', requireAdmin, (_req, res) => {
+    const orders = [...storeOrdersList].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    res.json({ success: true, orders });
+  });
+
+  app.get('/api/store/my-orders', (req, res) => {
+    const idsParam = typeof req.query.ids === 'string' ? req.query.ids : '';
+    const requestedIds = new Set(idsParam.split(',').map(s => s.trim()).filter(Boolean));
+    const auth = getAuthContext(req);
+    const email = auth?.sub?.toLowerCase() || '';
+    const filtered = storeOrdersList
+      .filter(o => requestedIds.has(o.id) || (email && (o.customerEmail?.toLowerCase() === email || o.userEmail?.toLowerCase() === email)))
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    res.json({ success: true, orders: filtered });
+  });
+
+  app.post('/api/store/orders', (req, res) => {
+    const body = req.body || {};
+    const customerName = typeof body.customerName === 'string' ? body.customerName.trim() : '';
+    const customerPhone = typeof body.customerPhone === 'string' ? body.customerPhone.trim() : '';
+    const customerAddress = typeof body.customerAddress === 'string' ? body.customerAddress.trim() : '';
+    const items = Array.isArray(body.items) ? body.items : [];
+    const totalAmount = Number(body.totalAmount);
+    if (!customerName || !customerPhone || !customerAddress || items.length === 0 || !Number.isFinite(totalAmount) || totalAmount < 0) {
+      res.status(400).json({ error: 'Invalid order details.' });
+      return;
+    }
+    const order = {
+      id: isValidStoreId(body.id) ? body.id.trim() : `ORD-${Date.now().toString().slice(-6)}`,
+      customerName: customerName.slice(0, 120),
+      customerPhone: customerPhone.slice(0, 40),
+      customerEmail: typeof body.customerEmail === 'string' ? body.customerEmail.trim().slice(0, 160) : '',
+      userEmail: typeof body.userEmail === 'string' ? body.userEmail.trim().slice(0, 160) : '',
+      customerAddress: customerAddress.slice(0, 240),
+      paymentMethod: ['cash', 'card', 'escrow'].includes(body.paymentMethod) ? body.paymentMethod : 'cash',
+      notes: typeof body.notes === 'string' ? body.notes.trim().slice(0, 500) : '',
+      items: items.slice(0, 100),
+      totalAmount,
+      status: 'pending',
+      createdAt: Number(body.createdAt) || Date.now(),
+      createdAtFormatted: typeof body.createdAtFormatted === 'string' ? body.createdAtFormatted.slice(0, 80) : new Date().toLocaleString()
+    };
+    storeOrdersList.unshift(order);
+    saveStoreOrdersToFile();
+    res.status(201).json({ success: true, order });
+  });
+
+  app.put('/api/store/orders/:id', requireAdmin, (req, res) => {
+    const id = String(req.params.id || '').trim();
+    const idx = storeOrdersList.findIndex(o => o.id === id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    const status = String(req.body?.status || '').trim();
+    if (!['pending', 'processing', 'shipped', 'delivered', 'cancelled'].includes(status)) {
+      res.status(400).json({ error: 'Invalid status.' });
+      return;
+    }
+    storeOrdersList[idx] = { ...storeOrdersList[idx], status };
+    saveStoreOrdersToFile();
+    res.json({ success: true, order: storeOrdersList[idx] });
+  });
+
+  app.delete('/api/store/orders/:id', requireAdmin, (req, res) => {
+    const id = String(req.params.id || '').trim();
+    if (!storeOrdersList.some(o => o.id === id)) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    storeOrdersList = storeOrdersList.filter(o => o.id !== id);
+    saveStoreOrdersToFile();
+    res.json({ success: true, deletedOrderId: id });
   });
 
   // Guarantee /api/* always returns JSON rather than falling through to SPA HTML

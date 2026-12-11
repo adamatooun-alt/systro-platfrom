@@ -111,6 +111,7 @@ const TaxiTab = lazy(() => import('./components/TaxiTab'));
 const StoreTab = lazy(() => import('./components/StoreTab').then(m => ({ default: m.StoreTab })));
 const PwaInstallBanner = lazy(() => import('./components/PwaInstallBanner').then(m => ({ default: m.PwaInstallBanner })));
 const PublicGroupChat = lazy(() => import('./components/PublicGroupChat').then(m => ({ default: m.PublicGroupChat })));
+const AdminStoreManager = lazy(() => import('./components/AdminStoreManager').then(m => ({ default: m.AdminStoreManager })));
 import {
   setAdminToken,
   getAdminToken,
@@ -6275,6 +6276,12 @@ export default function App() {
                   lang={lang}
                   status={smsStatus}
                   onRefresh={fetchSmsStatus}
+                  triggerToast={triggerToast}
+                />
+
+                {/* Store Catalog & Orders Management (Categories -> Shops -> Products) */}
+                <AdminStoreManager
+                  lang={lang}
                   triggerToast={triggerToast}
                 />
               </Suspense>
