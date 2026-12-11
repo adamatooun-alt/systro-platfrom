@@ -15,9 +15,30 @@ const activeUserSessions = new Map<string, {
   deviceName?: string;
 }>();
 
-// Signing secret for server-issued Bearer tokens (in-memory fallback if SESSION_SECRET is unset)
-const SESSION_SIGNING_SECRET = process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+// Signing secret for server-issued Bearer tokens & HttpOnly cookies (persisted in data/.session_secret if SESSION_SECRET is unset)
+const SESSION_SECRET_FILE = path.join(process.cwd(), 'data', '.session_secret');
+function loadOrCreateSessionSecret(): string {
+  const envSecret = process.env.SESSION_SECRET?.trim();
+  if (envSecret) return envSecret;
+  try {
+    if (fs.existsSync(SESSION_SECRET_FILE)) {
+      const existing = fs.readFileSync(SESSION_SECRET_FILE, 'utf8').trim();
+      if (existing.length >= 32) return existing;
+    }
+    const dir = path.dirname(SESSION_SECRET_FILE);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(SESSION_SECRET_FILE, generated, { encoding: 'utf8', mode: 0o600 });
+    return generated;
+  } catch {
+    return crypto.randomBytes(32).toString('hex');
+  }
+}
+const SESSION_SIGNING_SECRET = loadOrCreateSessionSecret();
 const revokedTokens = new Map<string, number>(); // jti -> expiresAt
+
+const ADMIN_SESSION_COOKIE_NAME = 'systro_admin_session';
+const ADMIN_SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60; // 30 days
 
 // Rate limiting map (key -> { count, resetAt })
 const rateLimitStore = new Map<string, { count: number; resetAt: number }>();
@@ -124,16 +145,150 @@ function verifyAuthToken(token: string | undefined | null): AuthPayload | null {
   }
 }
 
+function parseCookies(req: express.Request): Record<string, string> {
+  const raw = req.headers.cookie;
+  const out: Record<string, string> = {};
+  if (!raw || typeof raw !== 'string') return out;
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      try {
+        out[key] = decodeURIComponent(val);
+      } catch {
+        out[key] = val;
+      }
+    }
+  }
+  return out;
+}
+
+function isHttpsRequest(req: express.Request): boolean {
+  const xfProto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  return req.secure || xfProto.includes('https');
+}
+
+function setAdminSessionCookie(req: express.Request, res: express.Response, token: string): void {
+  const https = isHttpsRequest(req);
+  const parts = [
+    `${ADMIN_SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${ADMIN_SESSION_MAX_AGE_SECONDS}`,
+    https ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (https) parts.push('Secure');
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+function clearAdminSessionCookie(req: express.Request, res: express.Response): void {
+  const https = isHttpsRequest(req);
+  const parts = [
+    `${ADMIN_SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+    https ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (https) parts.push('Secure');
+  res.append('Set-Cookie', parts.join('; '));
+}
+
 function extractBearerToken(req: express.Request): string | null {
   const authHeader = req.headers.authorization;
   if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
-    return authHeader.slice(7).trim();
+    const headerToken = authHeader.slice(7).trim();
+    if (headerToken) return headerToken;
+  }
+  const cookies = parseCookies(req);
+  if (cookies[ADMIN_SESSION_COOKIE_NAME]) {
+    return cookies[ADMIN_SESSION_COOKIE_NAME];
   }
   return null;
 }
 
 function getAuthContext(req: express.Request): AuthPayload | null {
   return verifyAuthToken(extractBearerToken(req));
+}
+
+// Cryptographic Firebase ID Token verification (zero IAM required)
+let cachedFirebaseCerts: Record<string, string> = {};
+let cachedFirebaseCertsExpiresAt = 0;
+
+function getFirebaseProjectId(): string {
+  const envId = (process.env.VITE_FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID || '').trim();
+  if (envId) return envId;
+  try {
+    const cfgPath = path.join(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      if (parsed && typeof parsed.projectId === 'string' && parsed.projectId.trim()) {
+        return parsed.projectId.trim();
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return '';
+}
+
+async function getFirebasePublicCerts(): Promise<Record<string, string>> {
+  if (Object.keys(cachedFirebaseCerts).length > 0 && Date.now() < cachedFirebaseCertsExpiresAt) {
+    return cachedFirebaseCerts;
+  }
+  const resp = await fetch('https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com');
+  if (!resp.ok) {
+    throw new Error('Failed to fetch Firebase public keys');
+  }
+  const certs = (await resp.json()) as Record<string, string>;
+  const cc = resp.headers.get('cache-control') || '';
+  const match = /max-age=(\d+)/i.exec(cc);
+  const maxAgeSec = match ? Math.max(60, Number(match[1])) : 3600;
+  cachedFirebaseCerts = certs;
+  cachedFirebaseCertsExpiresAt = Date.now() + maxAgeSec * 1000;
+  return certs;
+}
+
+async function verifyFirebaseAdminIdToken(idToken: string): Promise<{ uid: string; email: string } | null> {
+  const projectId = getFirebaseProjectId();
+  if (!projectId || !idToken || typeof idToken !== 'string') return null;
+  const parts = idToken.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    if (header?.alg !== 'RS256' || !header?.kid) return null;
+
+    const certs = await getFirebasePublicCerts();
+    const cert = certs[header.kid];
+    if (!cert) return null;
+
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${parts[0]}.${parts[1]}`);
+    verifier.end();
+    const sigBuf = Buffer.from(parts[2], 'base64url');
+    if (!verifier.verify(cert, sigBuf)) return null;
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (payload.aud !== projectId) return null;
+    if (payload.iss !== `https://securetoken.google.com/${projectId}`) return null;
+    if (typeof payload.exp !== 'number' || payload.exp <= nowSec) return null;
+    if (typeof payload.sub !== 'string' || !payload.sub) return null;
+    if (payload.email_verified !== true || typeof payload.email !== 'string') return null;
+
+    const allowedEmails = new Set<string>(['adam.atooun@gmail.com']);
+    if (process.env.ADMIN_EMAIL?.trim()) {
+      allowedEmails.add(process.env.ADMIN_EMAIL.trim().toLowerCase());
+    }
+    const email = payload.email.trim().toLowerCase();
+    if (!allowedEmails.has(email)) return null;
+
+    return { uid: payload.sub, email };
+  } catch {
+    return null;
+  }
 }
 
 function requireAdmin(req: express.Request, res: express.Response, next: express.NextFunction) {
@@ -367,6 +522,7 @@ async function startServer() {
 
       if (allowed) {
         res.header('Access-Control-Allow-Origin', origin);
+        res.header('Access-Control-Allow-Credentials', 'true');
         res.header('Vary', 'Origin');
         res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization');
         res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
@@ -391,11 +547,14 @@ async function startServer() {
   app.get('/api/admin/auth-status', (req, res) => {
     const envPass = (process.env.ADMIN_PASSCODE || '').trim();
     const auth = getAuthContext(req);
+    const authenticated = Boolean(auth && auth.role === 'admin');
+    const token = authenticated ? extractBearerToken(req) : null;
     res.json({
       configuredByEnv: Boolean(envPass),
       claimed: Boolean(claimedAdminCred),
       requiresSetup: !envPass && !claimedAdminCred,
-      authenticated: Boolean(auth && auth.role === 'admin')
+      authenticated,
+      ...(token ? { token } : {})
     });
   });
 
@@ -424,8 +583,9 @@ async function startServer() {
     const { token, expiresAt } = signAuthToken({
       role: 'admin',
       sub: 'admin',
-      exp: Date.now() + 4 * 60 * 60 * 1000
+      exp: Date.now() + ADMIN_SESSION_MAX_AGE_SECONDS * 1000
     });
+    setAdminSessionCookie(req, res, token);
 
     res.json({ success: true, token, expiresAt });
   });
@@ -461,10 +621,55 @@ async function startServer() {
     const { token, expiresAt } = signAuthToken({
       role: 'admin',
       sub: 'admin',
-      exp: Date.now() + 4 * 60 * 60 * 1000
+      exp: Date.now() + ADMIN_SESSION_MAX_AGE_SECONDS * 1000
     });
+    setAdminSessionCookie(req, res, token);
 
     res.json({ success: true, token, expiresAt });
+  });
+
+  // Export salted scrypt vault hash (Admin only) so Firestore can store a durable backup
+  app.get('/api/admin/vault-export', requireAdmin, (_req, res) => {
+    if (!claimedAdminCred) {
+      res.json({ success: true, cred: null });
+      return;
+    }
+    res.json({ success: true, cred: claimedAdminCred });
+  });
+
+  // Restore admin credential (salted scrypt hash) from Firestore vault using verified Firebase ID Token
+  app.post('/api/admin/firebase-restore', async (req, res) => {
+    const idToken = typeof req.body?.idToken === 'string' ? req.body.idToken.trim() : '';
+    const verifiedAdmin = await verifyFirebaseAdminIdToken(idToken);
+    if (!verifiedAdmin) {
+      res.status(401).json({ error: 'Valid Firebase Admin ID token required.' });
+      return;
+    }
+
+    const incomingCred = req.body?.cred;
+    if (
+      !claimedAdminCred &&
+      incomingCred &&
+      typeof incomingCred.salt === 'string' &&
+      /^[a-f0-9]{16,128}$/i.test(incomingCred.salt) &&
+      typeof incomingCred.hash === 'string' &&
+      /^[a-f0-9]{64,256}$/i.test(incomingCred.hash)
+    ) {
+      saveClaimedAdminCred({
+        salt: incomingCred.salt,
+        hash: incomingCred.hash,
+        updatedAt: typeof incomingCred.updatedAt === 'string' ? incomingCred.updatedAt : new Date().toISOString()
+      });
+    }
+
+    const envPass = (process.env.ADMIN_PASSCODE || '').trim();
+    const auth = getAuthContext(req);
+    res.json({
+      success: true,
+      claimed: Boolean(claimedAdminCred),
+      requiresSetup: !envPass && !claimedAdminCred,
+      authenticated: Boolean(auth && auth.role === 'admin')
+    });
   });
 
   app.post('/api/admin/logout', (req, res) => {
@@ -472,6 +677,7 @@ async function startServer() {
     if (auth) {
       revokedTokens.set(auth.jti, auth.exp);
     }
+    clearAdminSessionCookie(req, res);
     res.json({ success: true });
   });
 
@@ -2104,6 +2310,9 @@ async function startServer() {
     if (/^\/api\/store\/media\/[a-zA-Z0-9_-]+\.(jpg|jpeg|png|webp|gif)$/i.test(val)) {
       return val;
     }
+    if (/^data:image\/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(val) && val.length <= 350000) {
+      return val;
+    }
     try {
       const parsed = new URL(val);
       if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
@@ -2484,6 +2693,96 @@ async function startServer() {
     const shops = [...storeCatalog.shops].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     const products = [...storeCatalog.products].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     res.json({ success: true, categories, shops, products });
+  });
+
+  // Sync authoritative Store Catalog from Firestore back to server (Admin session OR verified Firebase Admin ID token)
+  app.post('/api/store/sync', async (req, res) => {
+    const auth = getAuthContext(req);
+    let isAuthorized = Boolean(auth && auth.role === 'admin');
+    if (!isAuthorized) {
+      const idToken = typeof req.body?.idToken === 'string' ? req.body.idToken.trim() : '';
+      if (idToken) {
+        const verified = await verifyFirebaseAdminIdToken(idToken);
+        isAuthorized = Boolean(verified);
+      }
+    }
+    if (!isAuthorized) {
+      res.status(401).json({ error: 'Administrator privileges required' });
+      return;
+    }
+
+    const rawCats = Array.isArray(req.body?.categories) ? req.body.categories : null;
+    const rawShops = Array.isArray(req.body?.shops) ? req.body.shops : null;
+    const rawProds = Array.isArray(req.body?.products) ? req.body.products : null;
+    if (!rawCats || !rawShops || !rawProds) {
+      res.status(400).json({ error: 'categories, shops, and products arrays are required.' });
+      return;
+    }
+
+    const sanitizedCats = rawCats
+      .filter((c: any) => c && isValidStoreId(c.id))
+      .slice(0, 200)
+      .map((c: any, idx: number) => ({
+        id: String(c.id).trim(),
+        name: String(c.name || c.arName || 'Category').trim().slice(0, 120),
+        arName: String(c.arName || c.name || 'تصنيف').trim().slice(0, 120),
+        heName: String(c.heName || c.name || '').trim().slice(0, 120),
+        image: sanitizeStoreImageUrl(c.image, 'https://images.unsplash.com/photo-1542838132-92c53300491e?w=800&q=80'),
+        description: String(c.description || '').trim().slice(0, 500),
+        arDescription: String(c.arDescription || c.description || '').trim().slice(0, 500),
+        sortOrder: Number.isFinite(Number(c.sortOrder)) ? Number(c.sortOrder) : idx + 1,
+        createdAt: Number.isFinite(Number(c.createdAt)) ? Number(c.createdAt) : Date.now()
+      }));
+
+    const catMap = new Map(sanitizedCats.map((c: any) => [c.id, c]));
+    const sanitizedShops = rawShops
+      .filter((s: any) => s && isValidStoreId(s.id) && isValidStoreId(s.categoryId) && catMap.has(String(s.categoryId).trim()))
+      .slice(0, 500)
+      .map((s: any) => ({
+        id: String(s.id).trim(),
+        categoryId: String(s.categoryId).trim(),
+        name: String(s.name || s.arName || 'Shop').trim().slice(0, 120),
+        arName: String(s.arName || s.name || 'محل').trim().slice(0, 120),
+        image: sanitizeStoreImageUrl(s.image, 'https://images.unsplash.com/photo-1578916171728-46686eac8d58?w=800&q=80'),
+        description: String(s.description || '').trim().slice(0, 500),
+        arDescription: String(s.arDescription || s.description || '').trim().slice(0, 500),
+        phone: String(s.phone || '').trim().slice(0, 40),
+        location: String(s.location || '').trim().slice(0, 160),
+        isOpen: s.isOpen !== false,
+        createdAt: Number.isFinite(Number(s.createdAt)) ? Number(s.createdAt) : Date.now()
+      }));
+
+    const shopMap = new Map(sanitizedShops.map((s: any) => [s.id, s]));
+    const sanitizedProds = rawProds
+      .filter((p: any) => p && isValidStoreId(p.id) && isValidStoreId(p.shopId) && shopMap.has(String(p.shopId).trim()))
+      .slice(0, 2000)
+      .map((p: any) => {
+        const parentShop: any = shopMap.get(String(p.shopId).trim());
+        const parentCat: any = parentShop ? catMap.get(parentShop.categoryId) : null;
+        return {
+          id: String(p.id).trim(),
+          categoryId: parentShop ? parentShop.categoryId : String(p.categoryId || '').trim(),
+          shopId: String(p.shopId).trim(),
+          category: parentCat?.name || String(p.category || 'General').slice(0, 120),
+          arCategory: parentCat?.arName || String(p.arCategory || 'عام').slice(0, 120),
+          title: String(p.title || p.arTitle || 'Product').trim().slice(0, 160),
+          arTitle: String(p.arTitle || p.title || 'منتج').trim().slice(0, 160),
+          price: Number.isFinite(Number(p.price)) && Number(p.price) >= 0 ? Number(p.price) : 0,
+          image: sanitizeStoreImageUrl(p.image, 'https://images.unsplash.com/photo-1617814076367-b759c7d7e738?w=800&q=80'),
+          description: String(p.description || '').trim().slice(0, 1000),
+          arDescription: String(p.arDescription || p.description || '').trim().slice(0, 1000),
+          inStock: p.inStock !== false,
+          createdAt: Number.isFinite(Number(p.createdAt)) ? Number(p.createdAt) : Date.now()
+        };
+      });
+
+    storeCatalog = {
+      categories: sanitizedCats,
+      shops: sanitizedShops,
+      products: sanitizedProds
+    };
+    saveStoreCatalogToFile();
+    res.json({ success: true, categories: sanitizedCats, shops: sanitizedShops, products: sanitizedProds });
   });
 
   // --- Admin CRUD: Store Categories ---

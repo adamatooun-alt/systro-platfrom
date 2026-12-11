@@ -198,7 +198,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         <button 
           onClick={async () => {
             try {
-              await fetch('/api/admin/logout', { method: 'POST', headers: getAdminHeaders() });
+              await fetch('/api/admin/logout', { method: 'POST', credentials: 'same-origin', headers: getAdminHeaders() });
             } catch {}
             clearAdminToken();
             setIsAdminUnlocked(false);
@@ -265,7 +265,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       {/* ========================================================= */}
       {/* 1. STORE CATALOG & ORDERS MANAGEMENT */}
       {/* ========================================================= */}
-      <AdminStoreManager lang={lang} triggerToast={triggerToast} />
+      <AdminStoreManager
+        lang={lang}
+        triggerToast={triggerToast}
+        onSessionExpired={() => {
+          clearAdminToken();
+          setIsAdminUnlocked(false);
+        }}
+      />
 
       {/* ========================================================= */}
       {/* 3. DISPUTES & ESCROW HOLDINGS */}

@@ -15,15 +15,24 @@ import {
   Phone,
   Image as ImageIcon,
   RefreshCw,
-  Plane
+  Plane,
+  Cloud,
+  CheckCircle2
 } from 'lucide-react';
-import { db, isFirebaseEnabled, doc, setDoc, deleteDoc, collection, onSnapshot, updateDoc } from '../firebase';
+import { GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
+import { db, auth, isFirebaseEnabled, onAuthReady, doc, setDoc, deleteDoc, collection, onSnapshot, updateDoc } from '../firebase';
 import { Product, StoreCategory, StoreShop, StoreOrder, StoreOrderStatus } from '../types';
-import { getAdminHeaders, safeParseJson } from '../utils/authFetch';
+import { clearAdminToken, getAdminHeaders, safeParseJson } from '../utils/authFetch';
+import {
+  fetchAuthoritativeStoreCatalog,
+  markStoreCatalogMetaUpdated,
+  seedCatalogToFirestore
+} from '../utils/storeCatalogSync';
 
 interface AdminStoreManagerProps {
   lang: string;
   triggerToast: (msg: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
+  onSessionExpired?: () => void;
 }
 
 const DEFAULT_FALLBACK_IMAGE = 'https://images.unsplash.com/photo-1556742049-0cfed4f6a45d?w=800&q=80';
@@ -64,7 +73,7 @@ async function compressImageFile(file: File): Promise<string> {
   });
 }
 
-export const AdminStoreManager: React.FC<AdminStoreManagerProps> = ({ lang, triggerToast }) => {
+export const AdminStoreManager: React.FC<AdminStoreManagerProps> = ({ lang, triggerToast, onSessionExpired }) => {
   const isAr = lang === 'ar';
   const [activeSubTab, setActiveSubTab] = useState<'categories' | 'shops' | 'products' | 'orders'>('categories');
 
@@ -72,6 +81,8 @@ export const AdminStoreManager: React.FC<AdminStoreManagerProps> = ({ lang, trig
   const [shops, setShops] = useState<StoreShop[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [loadingCatalog, setLoadingCatalog] = useState<boolean>(false);
+  const [cloudUserEmail, setCloudUserEmail] = useState<string | null>(() => auth?.currentUser?.email || null);
+  const [linkingCloud, setLinkingCloud] = useState<boolean>(false);
 
   // Image upload state
   const [uploadingTarget, setUploadingTarget] = useState<string | null>(null);
@@ -148,28 +159,36 @@ export const AdminStoreManager: React.FC<AdminStoreManagerProps> = ({ lang, trig
     window.dispatchEvent(new CustomEvent('systro_store_updated'));
   };
 
+  const handleAuthFailure = (status: number) => {
+    if (status === 401 || status === 403) {
+      clearAdminToken();
+      onSessionExpired?.();
+      triggerToast(
+        isAr
+          ? 'انتهت جلسة الإدارة، يرجى إعادة فتح لوحة الإدارة برمز المرور.'
+          : 'Admin session expired. Please unlock Admin Panel again.',
+        'error'
+      );
+      return true;
+    }
+    return false;
+  };
+
   const fetchCatalog = useCallback(async () => {
     setLoadingCatalog(true);
     try {
-      const res = await fetch('/api/store/catalog', { cache: 'no-store' });
-      const parsed = await safeParseJson<{
-        success?: boolean;
-        categories?: StoreCategory[];
-        shops?: StoreShop[];
-        products?: Product[];
-      }>(res);
-      if (parsed.ok && parsed.data) {
-        const cats = Array.isArray(parsed.data.categories) ? parsed.data.categories : [];
-        const shps = Array.isArray(parsed.data.shops) ? parsed.data.shops : [];
-        const prods = Array.isArray(parsed.data.products) ? parsed.data.products : [];
-        setCategories(cats);
-        setShops(shps);
-        setProducts(prods);
+      const result = await fetchAuthoritativeStoreCatalog({ allowServerReconcile: true });
+      setCategories(result.categories);
+      setShops(result.shops);
+      setProducts(result.products);
 
-        if (cats.length > 0) {
-          setShopCategoryId(prev => (prev && cats.some(c => c.id === prev) ? prev : cats[0].id));
-          setProdCategoryId(prev => (prev && cats.some(c => c.id === prev) ? prev : cats[0].id));
-        }
+      if (result.categories.length > 0) {
+        setShopCategoryId(prev => (prev && result.categories.some(c => c.id === prev) ? prev : result.categories[0].id));
+        setProdCategoryId(prev => (prev && result.categories.some(c => c.id === prev) ? prev : result.categories[0].id));
+      }
+
+      if (result.source === 'server' && isFirebaseEnabled && auth?.currentUser && result.categories.length > 0) {
+        await seedCatalogToFirestore(result.categories, result.shops, result.products);
       }
     } catch (err) {
       console.error('Error loading store catalog:', err);
@@ -181,6 +200,7 @@ export const AdminStoreManager: React.FC<AdminStoreManagerProps> = ({ lang, trig
   const fetchOrders = useCallback(async () => {
     try {
       const res = await fetch('/api/store/orders', {
+        credentials: 'same-origin',
         headers: getAdminHeaders(),
         cache: 'no-store'
       });
@@ -203,9 +223,56 @@ export const AdminStoreManager: React.FC<AdminStoreManagerProps> = ({ lang, trig
     fetchOrders();
   }, [fetchCatalog, fetchOrders]);
 
+  useEffect(() => {
+    const unsub = onAuthReady((fbUser) => {
+      setCloudUserEmail(fbUser?.email || null);
+      if (fbUser) {
+        fetchCatalog();
+      }
+    });
+    return () => unsub();
+  }, [fetchCatalog]);
+
+  const handleLinkCloudSync = async () => {
+    if (!isFirebaseEnabled) return;
+    setLinkingCloud(true);
+    try {
+      const provider = new GoogleAuthProvider();
+      const result = await signInWithPopup(auth, provider);
+      if (result?.user) {
+        setCloudUserEmail(result.user.email || null);
+        // Push current live edits into Firestore so nothing edited so far is lost
+        await seedCatalogToFirestore(categories, shops, products);
+        try {
+          const vaultRes = await fetch('/api/admin/vault-export', {
+            credentials: 'same-origin',
+            headers: getAdminHeaders()
+          });
+          const vaultJson = await safeParseJson<{ cred?: any }>(vaultRes);
+          if (vaultJson.ok && vaultJson.data?.cred) {
+            await setDoc(doc(db, 'admins', 'passcode_vault'), vaultJson.data.cred, { merge: true });
+          }
+        } catch {
+          // ignore vault sync failure
+        }
+        triggerToast(
+          isAr ? 'تم ربط الحفظ السحابي الدائم بنجاح ☁️✅' : 'Permanent cloud sync enabled ☁️✅',
+          'success'
+        );
+      }
+    } catch {
+      triggerToast(
+        isAr ? 'تعذر إكمال الربط السحابي عبر Google في هذه النافذة.' : 'Could not complete Google cloud link.',
+        'warning'
+      );
+    } finally {
+      setLinkingCloud(false);
+    }
+  };
+
   // Also keep Firestore store_orders synced when Firebase is configured
   useEffect(() => {
-    if (!isFirebaseEnabled) return;
+    if (!isFirebaseEnabled || !cloudUserEmail) return;
     const unsub = onSnapshot(collection(db, 'store_orders'), (snapshot: any) => {
       const list: StoreOrder[] = [];
       snapshot.forEach((d: any) => list.push({ id: d.id, ...d.data() } as StoreOrder));
@@ -215,9 +282,9 @@ export const AdminStoreManager: React.FC<AdminStoreManagerProps> = ({ lang, trig
         list.forEach(o => map.set(o.id, o));
         return Array.from(map.values()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
       });
-    });
+    }, () => {});
     return () => unsub();
-  }, []);
+  }, [cloudUserEmail]);
 
   // Keep prodShopId aligned when prodCategoryId changes
   useEffect(() => {
@@ -251,14 +318,13 @@ export const AdminStoreManager: React.FC<AdminStoreManagerProps> = ({ lang, trig
       const dataUrl = await compressImageFile(file);
       const res = await fetch('/api/store/upload-image', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ dataUrl })
       });
       const parsed = await safeParseJson<{ success?: boolean; url?: string; error?: string }>(res);
       if (!parsed.ok || !parsed.data?.url) {
-        if (parsed.status === 401 || parsed.status === 403) {
-          triggerToast(isAr ? 'انتهت جلسة الإدارة، يرجى قفل وإعادة فتح لوحة الإدارة برمز المرور.' : 'Admin session expired. Please unlock Admin Panel again.', 'error');
-        } else {
+        if (!handleAuthFailure(parsed.status)) {
           triggerToast(parsed.data?.error || (isAr ? 'فشل رفع الصورة!' : 'Image upload failed!'), 'error');
         }
         return;
@@ -284,6 +350,7 @@ export const AdminStoreManager: React.FC<AdminStoreManagerProps> = ({ lang, trig
     try {
       const res = await fetch('/api/store/categories', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           arName: catArName.trim() || catEnName.trim(),
@@ -296,13 +363,18 @@ export const AdminStoreManager: React.FC<AdminStoreManagerProps> = ({ lang, trig
       });
       const parsed = await safeParseJson<{ category?: StoreCategory; error?: string }>(res);
       if (!parsed.ok || !parsed.data?.category) {
-        triggerToast(parsed.data?.error || (isAr ? 'فشل إضافة التصنيف!' : 'Failed to add category!'), 'error');
+        if (!handleAuthFailure(parsed.status)) {
+          triggerToast(parsed.data?.error || (isAr ? 'فشل إضافة التصنيف!' : 'Failed to add category!'), 'error');
+        }
         return;
       }
-      if (isFirebaseEnabled) {
+      if (isFirebaseEnabled && auth?.currentUser) {
         try {
           await setDoc(doc(db, 'store_categories', parsed.data.category.id), parsed.data.category);
-        } catch {}
+          await markStoreCatalogMetaUpdated();
+        } catch (err) {
+          console.warn('Firestore category save notice:', err);
+        }
       }
       setCatArName('');
       setCatEnName('');
@@ -334,6 +406,7 @@ export const AdminStoreManager: React.FC<AdminStoreManagerProps> = ({ lang, trig
     try {
       const res = await fetch(`/api/store/categories/${encodeURIComponent(editingCategory.id)}`, {
         method: 'PUT',
+        credentials: 'same-origin',
         headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           arName: editCatArName.trim() || editCatEnName.trim(),
@@ -346,13 +419,25 @@ export const AdminStoreManager: React.FC<AdminStoreManagerProps> = ({ lang, trig
       });
       const parsed = await safeParseJson<{ category?: StoreCategory; error?: string }>(res);
       if (!parsed.ok || !parsed.data?.category) {
-        triggerToast(parsed.data?.error || (isAr ? 'فشل تعديل التصنيف!' : 'Failed to update category!'), 'error');
+        if (!handleAuthFailure(parsed.status)) {
+          triggerToast(parsed.data?.error || (isAr ? 'فشل تعديل التصنيف!' : 'Failed to update category!'), 'error');
+        }
         return;
       }
-      if (isFirebaseEnabled) {
+      if (isFirebaseEnabled && auth?.currentUser) {
         try {
-          await setDoc(doc(db, 'store_categories', parsed.data.category.id), parsed.data.category, { merge: true });
-        } catch {}
+          const updatedCat = parsed.data.category;
+          await setDoc(doc(db, 'store_categories', updatedCat.id), updatedCat, { merge: true });
+          const affectedProducts = products.filter(p => p.categoryId === updatedCat.id);
+          await Promise.all(
+            affectedProducts.map(p =>
+              updateDoc(doc(db, 'products', p.id), { category: updatedCat.name, arCategory: updatedCat.arName })
+            )
+          );
+          await markStoreCatalogMetaUpdated();
+        } catch (err) {
+          console.warn('Firestore category update notice:', err);
+        }
       }
       setEditingCategory(null);
       await fetchCatalog();
@@ -364,26 +449,36 @@ export const AdminStoreManager: React.FC<AdminStoreManagerProps> = ({ lang, trig
   };
 
   const handleDeleteCategory = async (cat: StoreCategory) => {
-    const childShops = shops.filter(s => s.categoryId === cat.id).length;
-    const childProducts = products.filter(p => p.categoryId === cat.id).length;
+    const childShops = shops.filter(s => s.categoryId === cat.id);
+    const childProducts = products.filter(p => p.categoryId === cat.id || childShops.some(s => s.id === p.shopId));
     const confirmMsg = isAr
-      ? `هل تريد حذف تصنيف "${cat.arName || cat.name}"؟${childShops > 0 || childProducts > 0 ? `\nسيتم أيضاً حذف ${childShops} محل و ${childProducts} منتج مرتبط به.` : ''}`
-      : `Delete category "${cat.name}"?${childShops > 0 ? ` This also deletes ${childShops} shops and ${childProducts} products.` : ''}`;
+      ? `هل تريد حذف تصنيف "${cat.arName || cat.name}"؟${childShops.length > 0 || childProducts.length > 0 ? `\nسيتم أيضاً حذف ${childShops.length} محل و ${childProducts.length} منتج مرتبط به.` : ''}`
+      : `Delete category "${cat.name}"?${childShops.length > 0 ? ` This also deletes ${childShops.length} shops and ${childProducts.length} products.` : ''}`;
     if (!window.confirm(confirmMsg)) return;
 
     const res = await fetch(`/api/store/categories/${encodeURIComponent(cat.id)}`, {
       method: 'DELETE',
+      credentials: 'same-origin',
       headers: getAdminHeaders()
     });
     const parsed = await safeParseJson<{ error?: string }>(res);
     if (!parsed.ok) {
-      triggerToast(parsed.data?.error || (isAr ? 'فشل حذف التصنيف!' : 'Failed to delete category!'), 'error');
+      if (!handleAuthFailure(parsed.status)) {
+        triggerToast(parsed.data?.error || (isAr ? 'فشل حذف التصنيف!' : 'Failed to delete category!'), 'error');
+      }
       return;
     }
-    if (isFirebaseEnabled) {
+    if (isFirebaseEnabled && auth?.currentUser) {
       try {
-        await deleteDoc(doc(db, 'store_categories', cat.id));
-      } catch {}
+        await Promise.all([
+          deleteDoc(doc(db, 'store_categories', cat.id)),
+          ...childShops.map(s => deleteDoc(doc(db, 'store_shops', s.id))),
+          ...childProducts.map(p => deleteDoc(doc(db, 'products', p.id)))
+        ]);
+        await markStoreCatalogMetaUpdated();
+      } catch (err) {
+        console.warn('Firestore category delete notice:', err);
+      }
     }
     await fetchCatalog();
     notifyStoreUpdated();
@@ -401,6 +496,7 @@ export const AdminStoreManager: React.FC<AdminStoreManagerProps> = ({ lang, trig
     try {
       const res = await fetch('/api/store/shops', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           categoryId: shopCategoryId,
@@ -416,13 +512,18 @@ export const AdminStoreManager: React.FC<AdminStoreManagerProps> = ({ lang, trig
       });
       const parsed = await safeParseJson<{ shop?: StoreShop; error?: string }>(res);
       if (!parsed.ok || !parsed.data?.shop) {
-        triggerToast(parsed.data?.error || (isAr ? 'فشل إضافة المحل!' : 'Failed to add shop!'), 'error');
+        if (!handleAuthFailure(parsed.status)) {
+          triggerToast(parsed.data?.error || (isAr ? 'فشل إضافة المحل!' : 'Failed to add shop!'), 'error');
+        }
         return;
       }
-      if (isFirebaseEnabled) {
+      if (isFirebaseEnabled && auth?.currentUser) {
         try {
           await setDoc(doc(db, 'store_shops', parsed.data.shop.id), parsed.data.shop);
-        } catch {}
+          await markStoreCatalogMetaUpdated();
+        } catch (err) {
+          console.warn('Firestore shop save notice:', err);
+        }
       }
       setShopArName('');
       setShopEnName('');
@@ -459,6 +560,7 @@ export const AdminStoreManager: React.FC<AdminStoreManagerProps> = ({ lang, trig
     try {
       const res = await fetch(`/api/store/shops/${encodeURIComponent(editingShop.id)}`, {
         method: 'PUT',
+        credentials: 'same-origin',
         headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           categoryId: editShopCategoryId,
@@ -474,13 +576,30 @@ export const AdminStoreManager: React.FC<AdminStoreManagerProps> = ({ lang, trig
       });
       const parsed = await safeParseJson<{ shop?: StoreShop; error?: string }>(res);
       if (!parsed.ok || !parsed.data?.shop) {
-        triggerToast(parsed.data?.error || (isAr ? 'فشل تعديل المحل!' : 'Failed to update shop!'), 'error');
+        if (!handleAuthFailure(parsed.status)) {
+          triggerToast(parsed.data?.error || (isAr ? 'فشل تعديل المحل!' : 'Failed to update shop!'), 'error');
+        }
         return;
       }
-      if (isFirebaseEnabled) {
+      if (isFirebaseEnabled && auth?.currentUser) {
         try {
-          await setDoc(doc(db, 'store_shops', parsed.data.shop.id), parsed.data.shop, { merge: true });
-        } catch {}
+          const updatedShop = parsed.data.shop;
+          await setDoc(doc(db, 'store_shops', updatedShop.id), updatedShop, { merge: true });
+          const parentCat = categories.find(c => c.id === updatedShop.categoryId);
+          const childProducts = products.filter(p => p.shopId === updatedShop.id);
+          await Promise.all(
+            childProducts.map(p =>
+              updateDoc(doc(db, 'products', p.id), {
+                categoryId: updatedShop.categoryId,
+                category: parentCat?.name || p.category,
+                arCategory: parentCat?.arName || p.arCategory
+              })
+            )
+          );
+          await markStoreCatalogMetaUpdated();
+        } catch (err) {
+          console.warn('Firestore shop update notice:', err);
+        }
       }
       setEditingShop(null);
       await fetchCatalog();
@@ -492,25 +611,34 @@ export const AdminStoreManager: React.FC<AdminStoreManagerProps> = ({ lang, trig
   };
 
   const handleDeleteShop = async (shop: StoreShop) => {
-    const childProducts = products.filter(p => p.shopId === shop.id).length;
+    const childProducts = products.filter(p => p.shopId === shop.id);
     const confirmMsg = isAr
-      ? `هل تريد حذف محل "${shop.arName || shop.name}"؟${childProducts > 0 ? `\nسيتم أيضاً حذف ${childProducts} منتج بداخله.` : ''}`
-      : `Delete shop "${shop.name}"?${childProducts > 0 ? ` This also deletes ${childProducts} products.` : ''}`;
+      ? `هل تريد حذف محل "${shop.arName || shop.name}"؟${childProducts.length > 0 ? `\nسيتم أيضاً حذف ${childProducts.length} منتج بداخله.` : ''}`
+      : `Delete shop "${shop.name}"?${childProducts.length > 0 ? ` This also deletes ${childProducts.length} products.` : ''}`;
     if (!window.confirm(confirmMsg)) return;
 
     const res = await fetch(`/api/store/shops/${encodeURIComponent(shop.id)}`, {
       method: 'DELETE',
+      credentials: 'same-origin',
       headers: getAdminHeaders()
     });
     const parsed = await safeParseJson<{ error?: string }>(res);
     if (!parsed.ok) {
-      triggerToast(parsed.data?.error || (isAr ? 'فشل حذف المحل!' : 'Failed to delete shop!'), 'error');
+      if (!handleAuthFailure(parsed.status)) {
+        triggerToast(parsed.data?.error || (isAr ? 'فشل حذف المحل!' : 'Failed to delete shop!'), 'error');
+      }
       return;
     }
-    if (isFirebaseEnabled) {
+    if (isFirebaseEnabled && auth?.currentUser) {
       try {
-        await deleteDoc(doc(db, 'store_shops', shop.id));
-      } catch {}
+        await Promise.all([
+          deleteDoc(doc(db, 'store_shops', shop.id)),
+          ...childProducts.map(p => deleteDoc(doc(db, 'products', p.id)))
+        ]);
+        await markStoreCatalogMetaUpdated();
+      } catch (err) {
+        console.warn('Firestore shop delete notice:', err);
+      }
     }
     await fetchCatalog();
     notifyStoreUpdated();
@@ -531,6 +659,7 @@ export const AdminStoreManager: React.FC<AdminStoreManagerProps> = ({ lang, trig
     try {
       const res = await fetch('/api/store/products', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           shopId: prodShopId,
@@ -545,13 +674,18 @@ export const AdminStoreManager: React.FC<AdminStoreManagerProps> = ({ lang, trig
       });
       const parsed = await safeParseJson<{ product?: Product; error?: string }>(res);
       if (!parsed.ok || !parsed.data?.product) {
-        triggerToast(parsed.data?.error || (isAr ? 'فشل إضافة المنتج!' : 'Failed to add product!'), 'error');
+        if (!handleAuthFailure(parsed.status)) {
+          triggerToast(parsed.data?.error || (isAr ? 'فشل إضافة المنتج!' : 'Failed to add product!'), 'error');
+        }
         return;
       }
-      if (isFirebaseEnabled) {
+      if (isFirebaseEnabled && auth?.currentUser) {
         try {
           await setDoc(doc(db, 'products', parsed.data.product.id), parsed.data.product);
-        } catch {}
+          await markStoreCatalogMetaUpdated();
+        } catch (err) {
+          console.warn('Firestore product save notice:', err);
+        }
       }
       setProdArTitle('');
       setProdEnTitle('');
@@ -591,6 +725,7 @@ export const AdminStoreManager: React.FC<AdminStoreManagerProps> = ({ lang, trig
     try {
       const res = await fetch(`/api/store/products/${encodeURIComponent(editingProduct.id)}`, {
         method: 'PUT',
+        credentials: 'same-origin',
         headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           shopId: editProdShopId,
@@ -605,13 +740,18 @@ export const AdminStoreManager: React.FC<AdminStoreManagerProps> = ({ lang, trig
       });
       const parsed = await safeParseJson<{ product?: Product; error?: string }>(res);
       if (!parsed.ok || !parsed.data?.product) {
-        triggerToast(parsed.data?.error || (isAr ? 'فشل تعديل المنتج!' : 'Failed to update product!'), 'error');
+        if (!handleAuthFailure(parsed.status)) {
+          triggerToast(parsed.data?.error || (isAr ? 'فشل تعديل المنتج!' : 'Failed to update product!'), 'error');
+        }
         return;
       }
-      if (isFirebaseEnabled) {
+      if (isFirebaseEnabled && auth?.currentUser) {
         try {
           await setDoc(doc(db, 'products', parsed.data.product.id), parsed.data.product, { merge: true });
-        } catch {}
+          await markStoreCatalogMetaUpdated();
+        } catch (err) {
+          console.warn('Firestore product update notice:', err);
+        }
       }
       setEditingProduct(null);
       await fetchCatalog();
@@ -628,17 +768,23 @@ export const AdminStoreManager: React.FC<AdminStoreManagerProps> = ({ lang, trig
 
     const res = await fetch(`/api/store/products/${encodeURIComponent(p.id)}`, {
       method: 'DELETE',
+      credentials: 'same-origin',
       headers: getAdminHeaders()
     });
     const parsed = await safeParseJson<{ error?: string }>(res);
     if (!parsed.ok) {
-      triggerToast(parsed.data?.error || (isAr ? 'فشل حذف المنتج!' : 'Failed to delete product!'), 'error');
+      if (!handleAuthFailure(parsed.status)) {
+        triggerToast(parsed.data?.error || (isAr ? 'فشل حذف المنتج!' : 'Failed to delete product!'), 'error');
+      }
       return;
     }
-    if (isFirebaseEnabled) {
+    if (isFirebaseEnabled && auth?.currentUser) {
       try {
         await deleteDoc(doc(db, 'products', p.id));
-      } catch {}
+        await markStoreCatalogMetaUpdated();
+      } catch (err) {
+        console.warn('Firestore product delete notice:', err);
+      }
     }
     await fetchCatalog();
     notifyStoreUpdated();
@@ -648,12 +794,17 @@ export const AdminStoreManager: React.FC<AdminStoreManagerProps> = ({ lang, trig
   // --- ORDER HANDLERS ---
   const handleUpdateOrderStatus = async (orderId: string, newStatus: StoreOrderStatus) => {
     try {
-      await fetch(`/api/store/orders/${encodeURIComponent(orderId)}`, {
+      const res = await fetch(`/api/store/orders/${encodeURIComponent(orderId)}`, {
         method: 'PUT',
+        credentials: 'same-origin',
         headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ status: newStatus })
       });
-      if (isFirebaseEnabled) {
+      if (!res.ok) {
+        handleAuthFailure(res.status);
+        return;
+      }
+      if (isFirebaseEnabled && auth?.currentUser) {
         try {
           await updateDoc(doc(db, 'store_orders', orderId), { status: newStatus });
         } catch {}
@@ -668,11 +819,16 @@ export const AdminStoreManager: React.FC<AdminStoreManagerProps> = ({ lang, trig
   const handleDeleteStoreOrder = async (orderId: string) => {
     if (!window.confirm(isAr ? `هل تريد حذف الطلب #${orderId}؟` : `Delete order #${orderId}?`)) return;
     try {
-      await fetch(`/api/store/orders/${encodeURIComponent(orderId)}`, {
+      const res = await fetch(`/api/store/orders/${encodeURIComponent(orderId)}`, {
         method: 'DELETE',
+        credentials: 'same-origin',
         headers: getAdminHeaders()
       });
-      if (isFirebaseEnabled) {
+      if (!res.ok) {
+        handleAuthFailure(res.status);
+        return;
+      }
+      if (isFirebaseEnabled && auth?.currentUser) {
         try {
           await deleteDoc(doc(db, 'store_orders', orderId));
         } catch {}
@@ -788,6 +944,28 @@ export const AdminStoreManager: React.FC<AdminStoreManagerProps> = ({ lang, trig
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs font-black">
+          {isFirebaseEnabled && (
+            cloudUserEmail ? (
+              <span className="px-3 py-1 bg-emerald-50 border border-emerald-200 text-emerald-700 rounded-xl flex items-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>{isAr ? 'حفظ سحابي دائم مُفعّل' : 'Cloud Sync Active'}</span>
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={handleLinkCloudSync}
+                disabled={linkingCloud}
+                className="px-3 py-1 bg-amber-100 hover:bg-amber-200 border border-amber-300 text-amber-900 rounded-xl flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Cloud className="w-3.5 h-3.5" />
+                <span>
+                  {linkingCloud
+                    ? (isAr ? 'جاري الربط...' : 'Linking...')
+                    : (isAr ? 'تفعيل الحفظ السحابي الدائم (Google)' : 'Enable Cloud Sync')}
+                </span>
+              </button>
+            )
+          )}
           <span className="px-3 py-1 bg-amber-50 border border-amber-200 text-amber-800 rounded-xl font-mono">
             {isAr ? `التصنيفات: ${categories.length}` : `Categories: ${categories.length}`}
           </span>

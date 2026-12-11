@@ -23,9 +23,10 @@ import {
   ChevronLeft,
   ChevronRight
 } from 'lucide-react';
-import { db, isFirebaseEnabled, collection, onSnapshot, doc, setDoc } from '../firebase';
+import { db, isFirebaseEnabled, onAuthReady, collection, onSnapshot, doc, setDoc } from '../firebase';
 import { Product, StoreCategory, StoreShop, StoreOrder, StoreOrderItem } from '../types';
 import { getSessionHeaders, safeParseJson } from '../utils/authFetch';
+import { fetchAuthoritativeStoreCatalog } from '../utils/storeCatalogSync';
 
 interface StoreTabProps {
   lang: 'ar' | 'en' | 'he';
@@ -91,29 +92,18 @@ export const StoreTab: React.FC<StoreTabProps> = ({
     if (userEmail && !custEmail) setCustEmail(userEmail);
   }, [clientName, phoneNumber, userEmail]);
 
-  // Fetch real catalog (Categories -> Shops -> Products) from server database
+  // Fetch real catalog (Categories -> Shops -> Products) from Firestore + server database
   const fetchCatalog = useCallback(async (showSpinner = false) => {
     if (showSpinner) setLoading(true);
     try {
-      const res = await fetch('/api/store/catalog', { cache: 'no-store' });
-      const parsed = await safeParseJson<{
-        success?: boolean;
-        categories?: StoreCategory[];
-        shops?: StoreShop[];
-        products?: Product[];
-      }>(res);
-      if (parsed.ok && parsed.data) {
-        const nextCats = Array.isArray(parsed.data.categories) ? parsed.data.categories : [];
-        const nextShops = Array.isArray(parsed.data.shops) ? parsed.data.shops : [];
-        const nextProds = Array.isArray(parsed.data.products) ? parsed.data.products : [];
-        setCategories(nextCats);
-        setShops(nextShops);
-        setProducts(nextProds);
+      const catalog = await fetchAuthoritativeStoreCatalog();
+      setCategories(catalog.categories);
+      setShops(catalog.shops);
+      setProducts(catalog.products);
 
-        // Guard against stale selection if admin deleted current category/shop
-        setSelectedCategoryId(prev => (prev && !nextCats.some(c => c.id === prev) ? null : prev));
-        setSelectedShopId(prev => (prev && !nextShops.some(s => s.id === prev) ? null : prev));
-      }
+      // Guard against stale selection if admin deleted current category/shop
+      setSelectedCategoryId(prev => (prev && !catalog.categories.some(c => c.id === prev) ? null : prev));
+      setSelectedShopId(prev => (prev && !catalog.shops.some(s => s.id === prev) ? null : prev));
     } catch (err) {
       console.error('Failed to fetch store catalog:', err);
     } finally {
@@ -128,12 +118,16 @@ export const StoreTab: React.FC<StoreTabProps> = ({
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') fetchCatalog(false);
     };
+    const unsubAuth = onAuthReady((fbUser) => {
+      if (fbUser) fetchCatalog(false);
+    });
 
     window.addEventListener('systro_store_updated', handleStoreUpdated);
     window.addEventListener('focus', handleStoreUpdated);
     document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
+      unsubAuth();
       window.removeEventListener('systro_store_updated', handleStoreUpdated);
       window.removeEventListener('focus', handleStoreUpdated);
       document.removeEventListener('visibilitychange', handleVisibility);
@@ -149,6 +143,7 @@ export const StoreTab: React.FC<StoreTabProps> = ({
       } catch {}
       const idsParam = Array.isArray(storedIds) ? storedIds.slice(0, 50).join(',') : '';
       const res = await fetch(`/api/store/my-orders?ids=${encodeURIComponent(idsParam)}`, {
+        credentials: 'same-origin',
         headers: getSessionHeaders(),
         cache: 'no-store'
       });
@@ -172,18 +167,22 @@ export const StoreTab: React.FC<StoreTabProps> = ({
 
   useEffect(() => {
     if (!isFirebaseEnabled) return;
-    const unsub = onSnapshot(collection(db, 'store_orders'), (snapshot: any) => {
-      const ordersList: StoreOrder[] = [];
-      snapshot.forEach((docSnap: any) => {
-        ordersList.push({ id: docSnap.id, ...docSnap.data() } as StoreOrder);
-      });
-      setAllOrders(prev => {
-        const map = new Map<string, StoreOrder>();
-        prev.forEach(o => map.set(o.id, o));
-        ordersList.forEach(o => map.set(o.id, o));
-        return Array.from(map.values()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-      });
-    });
+    const unsub = onSnapshot(
+      collection(db, 'store_orders'),
+      (snapshot: any) => {
+        const ordersList: StoreOrder[] = [];
+        snapshot.forEach((docSnap: any) => {
+          ordersList.push({ id: docSnap.id, ...docSnap.data() } as StoreOrder);
+        });
+        setAllOrders(prev => {
+          const map = new Map<string, StoreOrder>();
+          prev.forEach(o => map.set(o.id, o));
+          ordersList.forEach(o => map.set(o.id, o));
+          return Array.from(map.values()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        });
+      },
+      () => {}
+    );
     return () => unsub();
   }, []);
 
@@ -330,6 +329,7 @@ export const StoreTab: React.FC<StoreTabProps> = ({
       // Save order to Server database
       await fetch('/api/store/orders', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: getSessionHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(newOrder)
       });

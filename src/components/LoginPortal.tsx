@@ -15,6 +15,7 @@ import {
   Send
 } from 'lucide-react';
 import { setUserToken, setAdminToken, getAdminHeaders, safeParseJson } from '../utils/authFetch';
+import { backupAdminVaultToFirestore, restoreAdminVaultFromFirestore } from '../utils/adminCloudSync';
 
 interface AuthCapabilities {
   emailOtpEnabled: boolean;
@@ -157,10 +158,23 @@ export default function LoginPortal({
     setSmtpSavedOk(false);
     setShowAdminSetupModal(true);
     try {
-      const res = await fetch('/api/admin/auth-status', { headers: getAdminHeaders() });
+      const res = await fetch('/api/admin/auth-status', {
+        credentials: 'same-origin',
+        headers: getAdminHeaders()
+      });
       const parsed = await safeParseJson(res);
       if (parsed.ok && parsed.data) {
-        setAdminRequiresSetup(Boolean(parsed.data.requiresSetup));
+        let nextRequiresSetup = Boolean(parsed.data.requiresSetup);
+        if (parsed.data.authenticated && parsed.data.token) {
+          setAdminToken(parsed.data.token);
+        }
+        if (nextRequiresSetup) {
+          const restored = await restoreAdminVaultFromFirestore();
+          if (restored?.restored && restored.requiresSetup === false) {
+            nextRequiresSetup = false;
+          }
+        }
+        setAdminRequiresSetup(nextRequiresSetup);
         setAdminUnlockedLocal(Boolean(parsed.data.authenticated));
       }
     } catch {
@@ -480,6 +494,7 @@ export default function LoginPortal({
       const endpoint = adminRequiresSetup ? '/api/admin/setup' : '/api/admin/login';
       const res = await fetch(endpoint, {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ passcode: pass })
       });
@@ -492,7 +507,11 @@ export default function LoginPortal({
         setAdminPassInput('');
         setAdminConfirmInput('');
         setAdminInlineError(null);
-        const statusRes = await fetch('/api/smtp-status', { headers: getAdminHeaders() });
+        void backupAdminVaultToFirestore();
+        const statusRes = await fetch('/api/smtp-status', {
+          credentials: 'same-origin',
+          headers: getAdminHeaders()
+        });
         const statusParsed = await safeParseJson(statusRes);
         if (statusParsed.ok && statusParsed.data) {
           if (statusParsed.data.host) setSmtpHost(statusParsed.data.host);
@@ -521,6 +540,7 @@ export default function LoginPortal({
     try {
       const res = await fetch('/api/save-smtp-config', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           host: smtpHost.trim(),
@@ -557,6 +577,7 @@ export default function LoginPortal({
     try {
       const res = await fetch('/api/test-smtp', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: getAdminHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ testEmail: smtpTestEmail.trim() })
       });

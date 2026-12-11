@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
 import { translations } from './translations';
-import { db, auth } from './firebase';
+import { db, auth, isFirebaseEnabled, onAuthReady } from './firebase';
 import { APIProvider, Map as GoogleMap, AdvancedMarker, Pin } from '@vis.gl/react-google-maps';
 import GooglePayButton from '@google-pay/button-react';
 
@@ -123,6 +123,8 @@ import {
   getSessionHeaders,
   safeParseJson
 } from './utils/authFetch';
+import { fetchAuthoritativeStoreCatalog } from './utils/storeCatalogSync';
+import { backupAdminVaultToFirestore, restoreAdminVaultFromFirestore } from './utils/adminCloudSync';
 
 enum OperationType {
   CREATE = 'create',
@@ -491,9 +493,9 @@ export default function App() {
   const [isTestingSmtp, setIsTestingSmtp] = useState(false);
 
   const fetchSmtpStatus = async () => {
-    if (!getAdminToken()) return;
     try {
       const response = await fetch('/api/smtp-status', {
+        credentials: 'same-origin',
         headers: getAdminHeaders()
       });
       if (response.ok) {
@@ -523,9 +525,9 @@ export default function App() {
   } | null>(null);
 
   const fetchWhatsAppStatus = async () => {
-    if (!getAdminToken()) return;
     try {
       const response = await fetch('/api/whatsapp-status', {
+        credentials: 'same-origin',
         headers: getAdminHeaders()
       });
       if (response.ok) {
@@ -538,9 +540,9 @@ export default function App() {
   };
 
   const fetchSmsStatus = async () => {
-    if (!getAdminToken()) return;
     try {
       const response = await fetch('/api/sms-status', {
+        credentials: 'same-origin',
         headers: getAdminHeaders()
       });
       if (response.ok) {
@@ -552,27 +554,65 @@ export default function App() {
     }
   };
 
-  // Check admin auth status and load protected gateway statuses when unlocked
+  const refreshAdminAuthStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/admin/auth-status', {
+        credentials: 'same-origin',
+        headers: getAdminHeaders()
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (!data) return;
+
+      let nextRequiresSetup = Boolean(data.requiresSetup);
+      if (data.authenticated) {
+        if (data.token) {
+          setAdminToken(data.token);
+        }
+        setAdminRequiresSetup(false);
+        setIsAdminUnlocked(true);
+        fetchSmtpStatus();
+        fetchWhatsAppStatus();
+        fetchSmsStatus();
+        void backupAdminVaultToFirestore();
+        return;
+      }
+
+      setIsAdminUnlocked(false);
+      if (nextRequiresSetup) {
+        const restored = await restoreAdminVaultFromFirestore();
+        if (restored?.restored && restored.requiresSetup === false) {
+          nextRequiresSetup = false;
+        }
+      }
+      setAdminRequiresSetup(nextRequiresSetup);
+    } catch {
+      // ignore network error
+    }
+  }, []);
+
+  // Keep admin session hydrated from HttpOnly cookie + restore vault/store catalog on Firebase auth
+  useEffect(() => {
+    refreshAdminAuthStatus();
+  }, [refreshAdminAuthStatus]);
+
   useEffect(() => {
     if (activeTab === 'admin') {
-      fetch('/api/admin/auth-status', { headers: getAdminHeaders() })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          if (data) {
-            setAdminRequiresSetup(Boolean(data.requiresSetup));
-            if (data.authenticated) {
-              setIsAdminUnlocked(true);
-              fetchSmtpStatus();
-              fetchWhatsAppStatus();
-              fetchSmsStatus();
-            } else {
-              setIsAdminUnlocked(false);
-            }
-          }
-        })
-        .catch(() => {});
+      refreshAdminAuthStatus();
     }
-  }, [activeTab]);
+  }, [activeTab, refreshAdminAuthStatus]);
+
+  useEffect(() => {
+    const unsub = onAuthReady((fbUser) => {
+      if (fbUser) {
+        refreshAdminAuthStatus();
+        if (fbUser.email?.toLowerCase() === 'adam.atooun@gmail.com') {
+          void fetchAuthoritativeStoreCatalog({ allowServerReconcile: true });
+        }
+      }
+    });
+    return () => unsub();
+  }, [refreshAdminAuthStatus]);
 
   // Brand New Gmail Sign-In & Role State
   const [enteredEmail, setEnteredEmail] = useState('');
@@ -4108,6 +4148,7 @@ export default function App() {
       const endpoint = adminRequiresSetup ? '/api/admin/setup' : '/api/admin/login';
       const response = await fetch(endpoint, {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ passcode: trimmed })
       });
@@ -4123,6 +4164,10 @@ export default function App() {
         fetchSmtpStatus();
         fetchWhatsAppStatus();
         fetchSmsStatus();
+        void backupAdminVaultToFirestore();
+        if (isFirebaseEnabled && auth?.currentUser) {
+          void fetchAuthoritativeStoreCatalog({ allowServerReconcile: true });
+        }
       } else {
         if (data?.requiresSetup) {
           setAdminRequiresSetup(true);
@@ -4131,6 +4176,40 @@ export default function App() {
       }
     } catch {
       triggerToast(lang === 'ar' ? 'تعذر الاتصال بخادم التحقق.' : 'Unable to reach verification server.', 'error');
+    } finally {
+      setIsAdminAuthLoading(false);
+    }
+  };
+
+  const handleCloudRestoreAdminPasscode = async () => {
+    if (!isFirebaseEnabled) return;
+    setIsAdminAuthLoading(true);
+    try {
+      const provider = new GoogleAuthProvider();
+      await signInWithPopup(auth, provider);
+      const restored = await restoreAdminVaultFromFirestore();
+      await fetchAuthoritativeStoreCatalog({ allowServerReconcile: true });
+      if (restored?.restored && restored.requiresSetup === false) {
+        setAdminRequiresSetup(false);
+        triggerToast(
+          lang === 'ar'
+            ? 'تمت استعادة كلمة مرور الإدارة السابقة من السحابة بنجاح! أدخل رمزك الآن.'
+            : 'Saved admin passcode restored from cloud! Enter your existing passcode.',
+          'success'
+        );
+      } else {
+        triggerToast(
+          lang === 'ar'
+            ? 'تم ربط حسابك السحابي، ولا يوجد رمز إدارة سابق محفوظ بعد. قم بتعيين الرمز الآن وسيُحفظ سحابياً.'
+            : 'Cloud account linked. Set your passcode now to save it permanently in cloud.',
+          'info'
+        );
+      }
+    } catch {
+      triggerToast(
+        lang === 'ar' ? 'تعذر تسجيل الدخول بحساب Google في هذه النافذة.' : 'Could not link Google account.',
+        'warning'
+      );
     } finally {
       setIsAdminAuthLoading(false);
     }
@@ -6213,7 +6292,7 @@ export default function App() {
                 <button 
                   onClick={async () => {
                     try {
-                      await fetch('/api/admin/logout', { method: 'POST', headers: getAdminHeaders() });
+                      await fetch('/api/admin/logout', { method: 'POST', credentials: 'same-origin', headers: getAdminHeaders() });
                     } catch {}
                     clearAdminToken();
                     setIsAdminUnlocked(false);
@@ -6283,6 +6362,10 @@ export default function App() {
                 <AdminStoreManager
                   lang={lang}
                   triggerToast={triggerToast}
+                  onSessionExpired={() => {
+                    clearAdminToken();
+                    setIsAdminUnlocked(false);
+                  }}
                 />
               </Suspense>
 
@@ -6901,6 +6984,21 @@ export default function App() {
                                 : (lang === 'ar' ? 'تحقق ودخول 🔓' : lang === 'he' ? 'אמת וכנס 🔓' : 'Verify & Enter 🔓')}
                             </span>
                           </button>
+                          {adminRequiresSetup && isFirebaseEnabled && (
+                            <button
+                              type="button"
+                              onClick={handleCloudRestoreAdminPasscode}
+                              disabled={isAdminAuthLoading}
+                              className="w-full py-2.5 bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-200 font-bold text-xs rounded-xl transition-all cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50"
+                            >
+                              <ShieldCheck className="w-4 h-4 text-sky-600" />
+                              <span>
+                                {lang === 'ar'
+                                  ? 'استعادة كلمة المرور المحفوظة سحابياً (Google)'
+                                  : 'Restore Saved Cloud Admin Passcode (Google)'}
+                              </span>
+                            </button>
+                          )}
                         </div>
                       </div>
         )

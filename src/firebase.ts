@@ -15,12 +15,14 @@ import {
   getDocs as fsGetDocs,
   getDocsFromServer as fsGetDocsFromServer,
   getDoc as fsGetDoc,
+  getDocFromServer as fsGetDocFromServer,
   increment as fsIncrement,
   runTransaction as fsRunTransaction,
   serverTimestamp as fsServerTimestamp,
   Timestamp
 } from 'firebase/firestore';
-import { getAuth } from 'firebase/auth';
+import { getAuth, onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
+import appletFirebaseConfig from '../firebase-applet-config.json';
 
 const getMetaEnv = () => {
   const globalEnv = (typeof window !== 'undefined' && (window as any).ENV) || {};
@@ -38,20 +40,23 @@ const getMetaEnv = () => {
 
 const metaEnv = getMetaEnv();
 
+const isPlaceholderId = (val?: string) =>
+  !val || val.trim() === '' || val.includes('remixed-');
+
 const rawConfig = {
-  apiKey: metaEnv.VITE_FIREBASE_API_KEY,
-  authDomain: metaEnv.VITE_FIREBASE_AUTH_DOMAIN,
-  projectId: metaEnv.VITE_FIREBASE_PROJECT_ID,
-  storageBucket: metaEnv.VITE_FIREBASE_STORAGE_BUCKET,
-  messagingSenderId: metaEnv.VITE_FIREBASE_MESSAGING_SENDER_ID,
-  appId: metaEnv.VITE_FIREBASE_APP_ID,
+  apiKey: metaEnv.VITE_FIREBASE_API_KEY || appletFirebaseConfig?.apiKey || '',
+  authDomain: metaEnv.VITE_FIREBASE_AUTH_DOMAIN || appletFirebaseConfig?.authDomain || '',
+  projectId: metaEnv.VITE_FIREBASE_PROJECT_ID || appletFirebaseConfig?.projectId || '',
+  storageBucket: metaEnv.VITE_FIREBASE_STORAGE_BUCKET || appletFirebaseConfig?.storageBucket || '',
+  messagingSenderId: metaEnv.VITE_FIREBASE_MESSAGING_SENDER_ID || appletFirebaseConfig?.messagingSenderId || '',
+  appId: metaEnv.VITE_FIREBASE_APP_ID || appletFirebaseConfig?.appId || '',
+  firestoreDatabaseId: metaEnv.VITE_FIREBASE_DATABASE_ID || appletFirebaseConfig?.firestoreDatabaseId || '(default)',
 };
 
 const hasValidFirebaseConfig = Boolean(
   rawConfig.apiKey &&
   rawConfig.apiKey.trim() !== '' &&
-  rawConfig.projectId &&
-  rawConfig.projectId.trim() !== '' &&
+  !isPlaceholderId(rawConfig.projectId) &&
   rawConfig.appId &&
   rawConfig.appId.trim() !== ''
 );
@@ -104,6 +109,11 @@ let app: any;
 let db: any;
 let auth: any;
 let isFirebaseEnabled = false;
+let authReadyResolved = false;
+let resolveAuthReady: ((user: FirebaseUser | null) => void) | null = null;
+const authReadyPromise = new Promise<FirebaseUser | null>((resolve) => {
+  resolveAuthReady = resolve;
+});
 
 if (hasValidFirebaseConfig) {
   try {
@@ -115,7 +125,7 @@ if (hasValidFirebaseConfig) {
       messagingSenderId: rawConfig.messagingSenderId?.trim() || '',
       appId: rawConfig.appId.trim(),
     });
-    const dbId = metaEnv.VITE_FIREBASE_DATABASE_ID || '(default)';
+    const dbId = rawConfig.firestoreDatabaseId?.trim() || '(default)';
     db = initializeFirestore(
       app,
       {
@@ -125,18 +135,40 @@ if (hasValidFirebaseConfig) {
     );
     auth = getAuth(app);
     isFirebaseEnabled = true;
+
+    onAuthStateChanged(auth, (user) => {
+      if (!authReadyResolved) {
+        authReadyResolved = true;
+        resolveAuthReady?.(user);
+      }
+    });
+
+    // Validate connection to Firestore at boot
+    fsGetDocFromServer(fsDoc(db, 'test', 'connection')).catch((error) => {
+      if (error instanceof Error && error.message.includes('the client is offline')) {
+        console.error('Please check your Firebase configuration.');
+      }
+    });
   } catch (error) {
     console.error('Firebase startup initialization failed, fallback active:', error);
     app = {};
     db = createFallbackDb();
     auth = createFallbackAuth();
     isFirebaseEnabled = false;
+    if (!authReadyResolved) {
+      authReadyResolved = true;
+      resolveAuthReady?.(null);
+    }
   }
 } else {
   app = {};
   db = createFallbackDb();
   auth = createFallbackAuth();
   isFirebaseEnabled = false;
+  if (!authReadyResolved) {
+    authReadyResolved = true;
+    resolveAuthReady?.(null);
+  }
 }
 
 const makeFallbackRef = (kind: string, pathSegments: string[]) => ({
@@ -256,11 +288,67 @@ export const runTransaction = async (firestore: any, updateFunction: (t: any) =>
   return fsRunTransaction(firestore, updateFunction);
 };
 
+export const getDocFromServer = async (reference: any): Promise<any> => {
+  if (isFallbackTarget(reference)) {
+    return {
+      exists: () => false,
+      data: () => undefined,
+      id: reference?.id || 'fallback_doc',
+    };
+  }
+  return fsGetDocFromServer(reference);
+};
+
+export const waitForAuthReady = (): Promise<FirebaseUser | null> => authReadyPromise;
+
+export const onAuthReady = (callback: (user: FirebaseUser | null) => void): (() => void) => {
+  if (!isFirebaseEnabled) {
+    callback(null);
+    return () => {};
+  }
+  return onAuthStateChanged(auth, callback);
+};
+
+export enum FirebaseOperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export function reportFirestoreError(
+  error: unknown,
+  operationType: FirebaseOperationType,
+  path: string | null
+): Error {
+  const errInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth?.currentUser?.uid ?? null,
+      email: auth?.currentUser?.email ?? null,
+      emailVerified: auth?.currentUser?.emailVerified ?? null,
+      isAnonymous: auth?.currentUser?.isAnonymous ?? null,
+      tenantId: auth?.currentUser?.tenantId ?? null,
+      providerInfo:
+        auth?.currentUser?.providerData?.map((provider: any) => ({
+          providerId: provider.providerId ?? null,
+          email: provider.email ?? null,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  const serialized = JSON.stringify(errInfo);
+  console.error('Firestore Error: ', serialized);
+  return new Error(serialized);
+}
+
 export const serverTimestamp = (): any => {
   if (!isFirebaseEnabled) return Date.now();
   return fsServerTimestamp();
 };
 
 export { db, auth, isFirebaseEnabled, Timestamp };
-
 

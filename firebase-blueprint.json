@@ -233,21 +233,62 @@
         }
       }
     },
+    "store_categories": {
+      "description": "Store categories managed by administrator",
+      "documents": {
+        "categoryId": {
+          "fields": {
+            "id": { "type": "string" },
+            "name": { "type": "string" },
+            "arName": { "type": "string" },
+            "heName": { "type": "string" },
+            "image": { "type": "string" },
+            "description": { "type": "string" },
+            "arDescription": { "type": "string" },
+            "sortOrder": { "type": "number" },
+            "createdAt": { "type": "number" }
+          }
+        }
+      }
+    },
+    "store_shops": {
+      "description": "Store shops belonging to categories",
+      "documents": {
+        "shopId": {
+          "fields": {
+            "id": { "type": "string" },
+            "categoryId": { "type": "string" },
+            "name": { "type": "string" },
+            "arName": { "type": "string" },
+            "image": { "type": "string" },
+            "description": { "type": "string" },
+            "arDescription": { "type": "string" },
+            "phone": { "type": "string" },
+            "location": { "type": "string" },
+            "isOpen": { "type": "boolean" },
+            "createdAt": { "type": "number" }
+          }
+        }
+      }
+    },
     "products": {
-      "description": "Store products, equipment, and auto spare parts",
+      "description": "Store products belonging to shops and categories",
       "documents": {
         "productId": {
           "fields": {
             "id": { "type": "string" },
-            "titleAr": { "type": "string" },
-            "titleEn": { "type": "string" },
-            "descriptionAr": { "type": "string" },
-            "descriptionEn": { "type": "string" },
-            "price": { "type": "number" },
-            "imageUrl": { "type": "string" },
+            "categoryId": { "type": "string" },
+            "shopId": { "type": "string" },
             "category": { "type": "string" },
+            "arCategory": { "type": "string" },
+            "title": { "type": "string" },
+            "arTitle": { "type": "string" },
+            "description": { "type": "string" },
+            "arDescription": { "type": "string" },
+            "price": { "type": "number" },
+            "image": { "type": "string" },
             "inStock": { "type": "boolean" },
-            "createdAt": { "type": "string" }
+            "createdAt": { "type": "number" }
           }
         }
       }
